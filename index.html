@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.11 · Seguimiento y cargas</title>
+<title>ENTRENA SUB9 v3.11.1 · Corrección FC nocturna</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -1665,7 +1665,7 @@ function renderActividad(){
 /* ===== POLAR FLOW · AccessLink v3 (sin secretos en el navegador) ===== */
 const POLAR_OAUTH_KEY='entrena_polar_oauth_state_v1';
 const POLAR_LAST_KEY='entrena_polar_auto_fetch_v1';
-let polarRemote={connected:false,connectedAt:null,lastSync:null,error:'',busy:false,checked:false,summary:'',warnings:[]};
+let polarRemote={connected:false,connectedAt:null,lastSync:null,error:'',busy:false,checked:false,summary:'',warnings:[],nightMinReport:''};
 function polarUIStatus(){
  if(!sync.user)return 'Primero inicia sesión en ☁ Nube.';
  if(polarRemote.error)return polarRemote.error;
@@ -1687,18 +1687,19 @@ function renderPolarFlow(){
  ${!logged?'<p class="help">Para continuar, entra primero en ☁ Nube con tu cuenta de ENTRENA SUB9.</p>':''}
  ${polarRemote.lastSync?`<p class="help">Última consulta a Polar: ${esc(new Date(polarRemote.lastSync).toLocaleString('es-ES'))}</p>`:''}
  ${polarRemote.summary?`<div class="inline-note" style="margin-top:14px">${esc(polarRemote.summary)}</div>`:''}
+ ${polarRemote.nightMinReport?`<div class="inline-note" style="margin-top:10px"><b>FC mínima nocturna:</b> ${esc(polarRemote.nightMinReport)}</div>`:''}
  ${polarRemote.warnings?.length?`<p class="help" style="color:#ffd49a">Avisos de Polar: ${esc(polarRemote.warnings.join(' · '))}</p>`:''}
  </div>
  <div class="card"><h2>2 · Qué se importa</h2>
  <div class="listrow"><span>🏃 Entrenamientos</span><span class="chip">Distancia · tiempo · pulso · zonas</span></div>
  <div class="listrow"><span>♥ Cardio Load</span><span class="chip">Carga · esfuerzo · tolerancia</span></div>
- <div class="listrow"><span>☾ Sueño y recuperación</span><span class="chip">Sueño · HRV · puntuación</span></div>
+ <div class="listrow"><span>☾ Sueño y recuperación</span><span class="chip">Sueño · HRV · FC ≈ mínima 5 min, si hay muestras</span></div>
  <div class="listrow"><span>🏊 Natación</span><span class="chip">Metros y pulso, si los registra Polar</span></div>
  <div class="listrow"><span>👟 Pasos y actividad diaria</span><span class="chip">Pasos · calorías · minutos activos</span></div>
  <div class="listrow"><span>☾ Fases del sueño</span><span class="chip">REM · profundo · ligero · interrupciones</span></div>
  <button data-tab="actividad" class="soft" style="margin-top:12px">👟 Ver actividad y sueño</button>
  <p class="help" style="margin-top:15px">Las sesiones se añaden al historial y, si existe una única sesión planificada pendiente del mismo día y tipo, se completan sus métricas sin borrar tu planificación. El detalle de ejercicios del profesor y las repeticiones/pesos de fuerza seguirán siendo manuales cuando Polar no los ofrezca.</p>
- <p class="help">La FC media nocturna no equivale a tu FC mínima: esta última se deja en blanco hasta que la anotes con el dato correcto.</p>
+ <p class="help">La FC media nocturna no equivale a la mínima. Si Polar facilita muestras durante el sueño, mostramos «≈» con el valor más bajo entre sus medias de 5 minutos. La mínima instantánea exacta solo se puede anotar manualmente si la conoces.</p>
  </div></div>
  <div class="card" style="margin-top:15px"><h2>3 · Sincronización entre dispositivos</h2>
  <p class="help">Al importar se guardan los registros en ENTRENA SUB9 y se solicita subirlos a tu cuenta Supabase. Revisa que figure «✓ Sincronizado» antes de cambiar de dispositivo. Cuando abras esta página con conexión, intentará consultar Polar periódicamente (aprox. una vez por hora); no funciona en segundo plano con la web cerrada.</p>
@@ -1804,7 +1805,7 @@ function polarMerge(data){
   let x=db.polar.find(q=>q.date===p.date);
   if(!x){x=newPolarRecord(p.date);x.source='Polar Flow';db.polar.push(x);summary.newDaily++;changed=true;}
   let filled=false;
-  const fields=['load','effort','tolerance','hrv','sleepHours','sleepScore','nightlyRechargeStatus','nightAvgHr',
+  const fields=['load','effort','tolerance','hrv','sleepHours','sleepScore','nightlyRechargeStatus','nightAvgHr','nightHr5min',
    'steps','activityPercent','caloriesTotal','caloriesActive','inactivityAlerts','distanceStepsKm',
    'activeMinutes','inactiveMinutes','sleepLightMin','sleepDeepMin','sleepRemMin','sleepUnrecognizedMin',
    'sleepInterruptMin','sleepShortInterruptMin','sleepLongInterruptMin','sleepGoalMin','sleepContinuity',
@@ -1886,6 +1887,13 @@ async function polarFetch(silent=false){
   const data=await polarInvoke('pull');
   const counts=polarMerge(data);
   polarRemote.lastSync=data.fetchedAt||new Date().toISOString();polarRemote.warnings=data.warnings||[];polarRemote.connected=true;polarRemote.checked=true;
+  const smin=data.sleepHeartRate;const samplesCount=(data.daily||[]).filter(p=>num(p.nightHr5min)!==null).length;
+  polarRemote.nightMinReport=smin?.supported?
+   (smin.sleepNights===0?'Polar no devolvió registros de sueño en esta consulta.':
+    smin.nightsWithSamples>0?`${smin.nightsWithSamples} de ${smin.sleepNights} noches con medias cardíacas disponibles. Importadas ${samplesCount} noches con FC ≈ mínima.`:
+    `Se recibieron ${smin.sleepNights} noches de sueño, pero sin muestras cardíacas. Comprueba el registro continuo en tu reloj y Polar Flow.`):
+   samplesCount>0?`Importadas ${samplesCount} noches con FC ≈ mínima. La función de Supabase no facilita diagnóstico de muestras.`:
+   'La función dynamic-processor no informa sobre muestras nocturnas. Actualiza su index.ts con el archivo incluido y vuelve a importar.';
   polarRemote.summary=`Polar consultado: ${counts.newDaily} días nuevos de actividad/recuperación, ${counts.updatedDaily} días ampliados, ${counts.newWorkouts} entrenos añadidos y ${counts.filledPlanned} sesiones planificadas completadas. ${counts.existingWorkouts} entrenos ya existentes y ${counts.ignoredWorkouts} descartados ignorados.`;
   localStorage.setItem(POLAR_LAST_KEY+':'+sync.user.id,String(Date.now()));
   if(!sync.busy)await syncNow();
