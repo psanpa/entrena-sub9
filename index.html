@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.13 · Planes, informes y gráficas</title>
+<title>ENTRENA SUB9 v3.14 · Sesiones y PDF revisados</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -449,6 +449,18 @@ function reviewPolarDuplicates(){
  if(merged){persist();render();toast(`${merged} pareja(s) unificada(s). Comprueba ☁ Nube hasta ver ✓ Sincronizado.`);}
 }
 
+// No es posible decidir si dos carreras de un día son la misma solo por la fecha.
+// Esta inspección ofrece las métricas de ambas; nunca borra ni fusiona automáticamente.
+function reviewSameDayRuns(){
+ const groups={};for(const w of db.workouts.filter(x=>x.type==='run'&&!x.sessionOutcome)){
+  (groups[w.date]??=[]).push(w);
+ }
+ const duplicates=Object.entries(groups).filter(([date,a])=>a.length>1).sort((a,b)=>b[0].localeCompare(a[0]));
+ if(!duplicates.length)return toast('No hay días con dos o más registros de carrera.');
+ const rows=duplicates.map(([date,a])=>`<div class="card" style="margin-bottom:12px"><b>${esc(fmtDate(date))} · ${a.length} carreras</b>
+ ${a.map(w=>`<div class="listrow"><div><b>${esc(cleanWorkoutTitle(w.title))}</b><div class="meta">${w.polarSourceId?'Desde Polar':'Planificada o manual'} · Hora ${esc(w.startClock||'s/d')} · Distancia ${num(w.cardio?.distance)>0?fmtN(w.cardio.distance,2)+' km':'s/d'} · Duración ${esc(w.cardio?.duration||'s/d')}</div></div><span class="taskflag ${w.done?'done':'pending'}">${w.done?'Hecha':'Pendiente'}</span></div>`).join('')}</div>`).join('');
+ openModal(`<div class="dialogheader"><div><div class="meta">Control de importación</div><div class="dialogtitle">Carreras del mismo día: revisar</div></div><button class="small icononly" data-action="close-modal">✕</button></div><div class="dialogbody"><div class="inline-note">Que dos carreras compartan fecha no demuestra que sean duplicadas. Comprueba hora, duración, distancia y si una es planificada. No se modificarán registros sin tu decisión.</div>${rows}<p class="help">Si confirmas que una es un duplicado, exporta primero JSON y usa «Revisar duplicados Polar» o elimina manualmente la tarjeta incorrecta. No borres dos carreras distintas.</p></div><div class="dialogfoot"><button class="primary" data-action="close-modal">Cerrar</button></div>`,'review',true);
+}
 function quickCompleteWorkout(workoutId){
  const w=db.workouts.find(x=>x.id===workoutId);
  if(!w||w.done)return;
@@ -473,7 +485,7 @@ function summary(w){
   if(w.type==='swim'&&swimMeters(w)>0)parts.push(fmtN(swimMeters(w),0)+' m');
   if(['run','walk'].includes(w.type)&&d>0)parts.push(fmtN(d,2)+' km');
   if(!parts.length&&num(c.plannedDistance)>0&&w.type!=='padel')parts.push('Obj. '+fmtN(c.plannedDistance,w.type==='swim'?0:1)+(w.type==='swim'?' m':' km'));
-  if(t>0)parts.push(c.duration);
+  if(t>0){const e=w.type==='run'?durationEvidence(w):null;parts.push(e?.underreported?'mín. '+timeFmt(e.seconds)+' (revisar Polar)':c.duration);}
   if(w.type==='walk'&&t>0&&d>0)parts.push(formatPaceKm(t/d)+'/km');
   if(num(c.avgHr)>0)parts.push(fmtN(c.avgHr,0)+' ppm');
   if(num(c.calories)>0)parts.push(fmtN(c.calories,0)+' kcal');
@@ -552,22 +564,52 @@ function clockSessionMinutes(w){
  const minutes=(end-start+1440)%1440;
  return minutes>0&&minutes<=720?minutes:null;
 }
-function workoutMinutes(w){
- const typed=num(w.sessionDurationMin);
- if(typed!==null&&typed>0)return typed;
- const seconds=parseTime(w.cardio?.duration);
- if(seconds>0)return Math.round(seconds/60*100)/100;
- return clockSessionMinutes(w);
+// Solo se estima la duración de las series cuando TODAS tienen tiempo real.
+// La recuperación posterior a la última nunca cuenta. Si faltan recuperaciones
+// REALES se emplean las previstas y se identifica el total como estimación.
+function intervalSessionMinimum(w){
+ if(w?.type!=='run'||!Array.isArray(w.intervals)||w.intervals.length<2)return null;
+ const series=w.intervals,real=series.map(it=>parseTime(it.actualTime));
+ if(real.some(v=>!(v>0)))return null;
+ let rests=0,measured=true,unknown=0;
+ for(const it of series.slice(0,-1)){
+  const actual=num(it.actualRestSec);
+  if(actual!==null&&actual>=0){rests+=actual;continue;}
+  measured=false;
+  const planned=num(it.restSec);
+  if(planned!==null&&planned>=0)rests+=planned;
+  else unknown++;
+ }
+ const workSeconds=Math.round(real.reduce((a,b)=>a+b,0));
+ const seconds=workSeconds+Math.round(rests);
+ return {seconds,workSeconds,restSeconds:Math.round(rests),measured,unknown,
+  estimated:!measured,valid:unknown===0};
 }
+function clockMinutesText(min){const n=num(min);return n===null||n<0?'—':timeFmt(Math.round(n*60));}
+function durationEvidence(w){
+ const series=intervalSessionMinimum(w);
+ const typed=num(w.sessionDurationMin),cardio=parseTime(w.cardio?.duration),clock=clockSessionMinutes(w);
+ const measured=[typed>0&&w.sessionDurationSource!=='interval-estimate'?typed*60:0,cardio>0?cardio:0,clock>0?clock*60:0];
+ const observed=Math.max(...measured);
+ const minimum=series?.valid?series.seconds:0;
+ const seconds=Math.max(observed,minimum);
+ return {seconds:seconds>0?seconds:null,observed:observed>0?observed:null,
+  series,underreported:minimum>0&&observed>0&&observed+1<minimum,
+  estimated:minimum>observed&&series?.estimated===true};
+}
+function workoutMinutes(w){const e=durationEvidence(w);return e.seconds>0?Math.round(e.seconds/60*100)/100:null;}
 function applyAutomaticSessionDuration(w){
  if(w.sessionDurationSource==='manual')return false;
  const old=num(w.sessionDurationMin);
- // No alterar minutos antiguos escritos manualmente antes de añadir la procedencia.
- if(old>0&&!['polar','cardio','clock'].includes(w.sessionDurationSource))return false;
- const seconds=parseTime(w.cardio?.duration),clock=clockSessionMinutes(w);
- const value=seconds>0?Math.round(seconds/60*100)/100:clock;
- if(!(value>0))return false;
- const source=seconds>0?(w.polarSourceId?'polar':'cardio'):'clock';
+ // No alterar valores históricos sin procedencia ni duraciones manuales.
+ if(old>0&&!['polar','cardio','clock','interval-estimate'].includes(w.sessionDurationSource))return false;
+ const seconds=parseTime(w.cardio?.duration),clock=clockSessionMinutes(w),series=intervalSessionMinimum(w);
+ const estimates=[seconds>0?seconds:0,clock>0?clock*60:0,series?.valid?series.seconds:0];
+ const best=Math.max(...estimates);
+ if(!(best>0))return false;
+ const source=series?.valid&&series.seconds>Math.max(seconds||0,clock>0?clock*60:0)?'interval-estimate':
+  seconds>0&&seconds>=(clock>0?clock*60:0)?(w.polarSourceId?'polar':'cardio'):'clock';
+ const value=Math.round(best/60*100)/100;
  const changed=old!==value||w.sessionDurationSource!==source;
  w.sessionDurationMin=value;w.sessionDurationSource=source;
  return changed;
@@ -725,11 +767,11 @@ function renderCalendar(){const m=getMeso();if(!m)return `<div class="card">No t
  let start=addDays(m.start,week*7),end=addDays(m.start,Math.min((week+1)*7-1,diffDays(m.start,m.end)));
  let ds=[];for(let n=week*7;n<=Math.min((week+1)*7-1,diffDays(m.start,m.end));n++){
   let d=addDays(m.start,n),ws=workoutsByDate(d),isToday=d===today();
-  ds.push(`<div class="day ${isToday?'today':''}"><div class="daytop"><div><div class="dow">${asDate(d).toLocaleDateString('es-ES',{weekday:'short'})}</div><div class="num">${asDate(d).getDate()}</div><div class="tiny muted">${asDate(d).toLocaleDateString('es-ES',{month:'short'})}</div></div>${isToday?'<span class="mark">HOY</span>':''}</div><div class="dayacts">${ws.map(w=>`<div class="task-day-row"><button class="dayact ${w.done&&!w.sessionOutcome?'done':''}" data-action="edit-workout" data-id="${esc(w.id)}"><span>${typeIcon(w.type)} ${esc(w.title)}</span><span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span>${w.sessionOutcome==='replaced'?`<span class="task-mini">Previsto: ${esc(originalWorkoutInfo(w))}</span>`:w.type==='gym'?`<span class="task-mini">${esc(sessionDetails(w))}</span>`:''}</button>${!w.done&&!w.sessionOutcome&&['swim','run','walk','padel'].includes(w.type)?`<button class="quickdone" type="button" title="Marcar como realizado sin datos" data-action="quick-complete" data-id="${esc(w.id)}">✓</button>`:''}</div>`).join('')}</div><button class="plus" data-action="new-on-date" data-date="${d}" title="Añadir actividad">＋ <span class="desk-add">Añadir</span></button></div>`);
+  ds.push(`<div class="day ${isToday?'today':''}"><div class="daytop"><div><div class="dow">${asDate(d).toLocaleDateString('es-ES',{weekday:'short'})}</div><div class="num">${asDate(d).getDate()}</div><div class="tiny muted">${asDate(d).toLocaleDateString('es-ES',{month:'short'})}</div></div>${isToday?'<span class="mark">HOY</span>':''}</div>${ws.filter(w=>w.type==='run'&&!w.sessionOutcome).length>1?'<div class="inline-note" style="font-size:10px;padding:5px">⚠ Varias carreras: revisar si son duplicadas</div>':''}<div class="dayacts">${ws.map(w=>`<div class="task-day-row"><button class="dayact ${w.done&&!w.sessionOutcome?'done':''}" data-action="edit-workout" data-id="${esc(w.id)}"><span>${typeIcon(w.type)} ${esc(cleanWorkoutTitle(w.title))}</span><span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span>${w.sessionOutcome==='replaced'?`<span class="task-mini">Previsto: ${esc(originalWorkoutInfo(w))}</span>`:w.type==='gym'?`<span class="task-mini">${esc(sessionDetails(w))}</span>`:''}</button>${!w.done&&!w.sessionOutcome&&['swim','run','walk','padel'].includes(w.type)?`<button class="quickdone" type="button" title="Marcar como realizado sin datos" data-action="quick-complete" data-id="${esc(w.id)}">✓</button>`:''}</div>`).join('')}</div><button class="plus" data-action="new-on-date" data-date="${d}" title="Añadir actividad">＋ <span class="desk-add">Añadir</span></button></div>`);
  }
  body+=`<div class="calendarWeek"><div class="weektitle"><span>Semana ${week+1} · ${fmtDate(start)} — ${fmtDate(end)}${isCurrentMeso&&week===currentWeek?' · ACTUAL':''}</span><span>${db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.done&&!w.sessionOutcome).length} completadas</span></div><div class="days">${ds.join('')}</div></div>`;
  }
- return `${drawHead('Calendario del mesociclo','Selecciona el día y abre la sesión para anotar las marcas.',`<div class="row"><button class="small soft" data-action="review-polar-duplicates">Revisar duplicados Polar</button><button class="primary" data-action="new-today">＋ Nueva sesión</button></div>`)}
+ return `${drawHead('Calendario del mesociclo','Selecciona el día y abre la sesión para anotar las marcas.',`<div class="row"><button class="small soft" data-action="review-polar-duplicates">Revisar duplicados Polar</button><button class="small soft" data-action="review-run-duplicates">Comparar carreras del mismo día</button><button class="primary" data-action="new-today">＋ Nueva sesión</button></div>`)}
  <div class="card" style="margin-bottom:14px"><div class="grid2"><div><label>Mesociclo</label><select id="calendarMeso">${db.mesocycles.map(x=>`<option value="${esc(x.id)}" ${x.id===m.id?'selected':''}>${esc(x.title)}</option>`).join('')}</select></div><div><label>Periodo</label><div style="font-size:14px;padding:10px 0">${fmtDate(m.start)} — ${fmtDate(m.end)}</div></div></div><div class="row space" style="margin-top:12px"><div class="row"><button class="small" data-action="prev-meso" ${index===0?'disabled':''}>← Mesociclo anterior</button><button class="small" data-action="next-meso" ${index===db.mesocycles.length-1?'disabled':''}>Siguiente →</button></div><div class="row"><button class="small" data-action="edit-meso" data-id="${esc(m.id)}">Editar fechas</button><button class="soft small" data-action="fill-meso" data-id="${esc(m.id)}">Rellenar huecos con plantilla</button></div></div></div>
  <div class="sectionhead"><div class="row"><button class="small ${weeklyView?'primary':''}" data-action="toggle-week" data-view="week">Por semana</button><button class="small ${!weeklyView?'primary':''}" data-action="toggle-week" data-view="all">Mesociclo completo</button></div><button class="small soft" data-action="current-week" title="Ir a la semana de hoy">◎ ${isCurrentMeso?'Semana actual · S'+(currentWeek+1):today()<m.start?'Primera semana':'Última semana'}</button>${weeklyView?`<div class="weektabs">${Array.from({length:count},(_,i)=>`<button class="small ${i===selectedWeek?'active':''}" data-action="week" data-week="${i}">S${i+1}${isCurrentMeso&&i===currentWeek?' •':''}</button>`).join('')}</div>`:''}</div>
  ${body}<div class="inline-note">○ Pendiente · ◐ En curso · ✓ Hecha · ✕ Cancelada · ↔ Sustituida. En gimnasio abre la tarea y marca los ejercicios; en piscina puedes pulsar ✓ sin introducir ningún dato. Polar completa carrera, piscina, caminatas y pádel cuando encuentra su sesión planificada. Si ves dos tarjetas del mismo deporte y día, usa «Revisar duplicados Polar».</div>`;
@@ -1121,8 +1163,9 @@ function renderReports(){const meso=db.mesocycles||[];return `${drawHead('Inform
   <div class="card"><h2>Informe mensual</h2><p class="help">Consolidado del mes natural, con volumen, marcas y recuperación.</p><label for="pdfMonthDate">Mes</label><input id="pdfMonthDate" type="month" value="${today().slice(0,7)}"><button class="primary" data-action="pdf-month">↓ Descargar PDF mensual</button><button class="small" data-action="pdf-check-month">Comprobar datos</button></div>
   <div class="card"><h2>Informe de mesociclo</h2><p class="help">El bloque completo, incluidas sesiones terminadas y pendientes.</p><label for="pdfMeso">Mesociclo</label><select id="pdfMeso">${meso.map(m=>`<option value="${esc(m.id)}" ${m.id===getMeso()?.id?'selected':''}>${esc(m.title)}</option>`).join('')}</select><button class="primary" data-action="pdf-meso">↓ Descargar PDF del mesociclo</button><button class="small" data-action="pdf-check-meso">Comprobar datos</button></div>
  </div>
- <div class="card" style="margin-top:15px"><h2>Qué contiene cada PDF</h2><p class="help" style="margin-top:10px">Resumen ejecutivo, carga interna en UA, comparativa con el período anterior, evolución SUB9 y diario de sesiones con estado REAL, ejercicios de gimnasio hechos/pendientes y sus series guardadas, mejores cargas, carrera, piscina y métricas de Polar disponibles, FC por serie, RPE, molestias, calentamiento, vuelta a la calma y tipo de recuperación.</p><div class="inline-note">Los informes incluyen únicamente datos que realmente tengas guardados. Cuando la FC nocturna proviene de muestras de 5 minutos, se señala con ≈ para distinguirla de una mínima introducida manualmente. No se enviará ningún dato a un servicio de PDF externo.</div></div>`;
+ <div class="card" style="margin-top:15px"><h2>Qué contiene cada PDF</h2><p class="help" style="margin-top:10px">Resumen ejecutivo, carga interna en UA, comparativa con el período anterior, evolución SUB9 y diario de sesiones con estado REAL, ejercicios de gimnasio hechos/pendientes y sus series guardadas, mejores cargas, carrera, piscina y métricas de Polar disponibles, descansos previstos y reales, FC por serie, pasos semanales, RPE, molestias, calentamiento, vuelta a la calma y tipo de recuperación.</p><div class="inline-note">Los informes incluyen únicamente datos que realmente tengas guardados. Cuando la FC nocturna proviene de muestras de 5 minutos, se señala con ≈ para distinguirla de una mínima introducida manualmente. No se enviará ningún dato a un servicio de PDF externo.</div></div>`;
 }
+function cleanWorkoutTitle(t){return String(t??'').replace(/\bSereis\b/gi,'Series');}
 function pdfTextEsc(value){
  const normalized=String(value??'').normalize('NFC').replace(/[\n\r\t]+/g,' ')
  .replace(/[–—−]/g,'-').replace(/×/g,'x').replace(/≈/g,'aprox. ').replace(/≥/g,'>=').replace(/≤/g,'<=')
@@ -1285,7 +1328,7 @@ function exportReportPdf(scope){
  const totalKm=run.reduce((a,w)=>a+(num(w.cardio?.distance)||0),0),swimM=swim.reduce((a,w)=>a+swimMeters(w),0);
  const walkKm=walks.reduce((a,w)=>a+(num(w.cardio?.distance)||0),0);
  const daily=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);
- const steps=daily.reduce((a,d)=>a+(num(d.steps)||0),0);
+ const steps=daily.reduce((a,d)=>a+(num(d.steps)||0),0),stepsDays=daily.filter(d=>num(d.steps)!==null).length;
  const mean=field=>{let a=daily.map(field).filter(x=>x!==null&&Number.isFinite(x));return a.length?a.reduce((x,y)=>x+y,0)/a.length:null};
  const sleepAvg=mean(x=>num(x.sleepHours)),hrvAvg=mean(x=>num(x.hrv));
  const trueNightMins=daily.map(d=>num(d.nightHr)).filter(v=>v!==null&&v>0),approxNightMins=daily.map(d=>num(d.nightHr5min)).filter(v=>v!==null&&v>0);
@@ -1298,9 +1341,11 @@ function exportReportPdf(scope){
    {label:'Volumen real de fuerza',value:fmtN(volume,0)+' kg'},
    {label:'Carrera registrada',value:fmtN(totalKm,1)+' km'},
    {label:'Natación registrada',value:fmtN(swimM,0)+' m'},
-   {label:'Cambios del plan',value:String(cancelled.length+replaced.length)}]},
+   {label:'Cambios del plan',value:String(cancelled.length+replaced.length)},
+   {label:'Pasos Polar registrados',value:stepsDays?fmtN(steps,0):'Sin datos'}]},
   {kind:'chart',bars:[{label:'Realizadas',value:completed.length,color:[.10,.60,.49]},{label:'En curso',value:inProgress.length,color:[.85,.60,.21]},{label:'Pendientes',value:pending.length,color:[.55,.64,.71]},{label:'Canceladas',value:cancelled.length,color:[.80,.30,.30]},{label:'Sustituidas',value:replaced.length,color:[.58,.48,.80]}]},
   {kind:'section',text:'Balance del período'},
+  {kind:'item',text:'Pasos Polar: '+(stepsDays?fmtN(steps,0)+' registrados en '+stepsDays+' días del período (faltantes sin imputar)':'sin registros de pasos en el período')},
   {kind:'normal',text:'Gimnasio: '+gymStates.filter(x=>x.p.complete).length+' sesiones hechas, '+gymStates.filter(x=>x.p.label==='EN CURSO').length+' en curso, '+gymStates.filter(x=>x.p.label==='PENDIENTE').length+' pendientes.'},
   {kind:'normal',text:'Canceladas: '+cancelled.length+'  |  Sustituidas: '+replaced.length+'  |  Cambios no contados como sesiones hechas.'},
   {kind:'normal',text:'Caminatas: '+fmtN(walkKm,2)+' km  |  Pádel: '+padel.length+' sesiones  |  Carrera: '+run.length+' sesiones  |  Piscina: '+swim.length+' sesiones.'},
@@ -1310,11 +1355,15 @@ function exportReportPdf(scope){
  if(!workouts.length)items.push({kind:'warn',text:'No hay sesiones guardadas en las fechas seleccionadas. Comprueba la semana, mes o mesociclo elegido.'});
  for(const w of workouts){
   const st=reportWorkoutState(w),c=w.cardio||{};
-  items.push({kind:'session',date:fmtDate(w.date),sport:typeLabel(w.type),name:w.title,status:st.label,complete:st.complete});
+  items.push({kind:'session',date:fmtDate(w.date),sport:typeLabel(w.type),name:cleanWorkoutTitle(w.title),status:st.label,complete:st.complete});
   if(w.sessionOutcome==='replaced')items.push({kind:'warn',text:'PLAN MODIFICADO | Tocaba: '+(originalWorkoutInfo(w)||'Entreno anterior no conservado')+' | Realizado en su lugar: descanso / recuperación.'});
-  if(w.sessionOutcome==='cancelled')items.push({kind:'warn',text:'SESIÓN CANCELADA | Plan original: '+w.title+' ('+typeLabel(w.type)+'). No se contabiliza como completada.'});
+  if(w.sessionOutcome==='cancelled')items.push({kind:'warn',text:'SESIÓN CANCELADA | Plan original: '+(originalWorkoutInfo(w)||w.title+' ('+typeLabel(w.type)+')')+'. No se contabiliza como completada.'});
   if(w.sessionOutcome)items.push({kind:'item',text:'Fecha de modificación: '+(w.changedAt?new Date(w.changedAt).toLocaleString('es-ES'):'sin fecha histórica registrada')+' | Motivo: '+(w.changeReason||'No indicado')});
-  if(w.done&&!w.sessionOutcome&&w.type!=='other')items.push({kind:'item',text:'Carga interna: '+(internalTrainingLoad(w)===null?'sin cálculo (faltan duración o RPE)':fmtN(internalTrainingLoad(w),0)+' UA')+' | Duración total: '+(workoutMinutes(w)??'—')+' min | RPE global '+(num(w.effort)??'—')+'/10'});
+  if(w.done&&!w.sessionOutcome&&w.type!=='other'){
+   const ev=durationEvidence(w);
+   items.push({kind:'item',text:'Carga interna: '+(internalTrainingLoad(w)===null?'sin cálculo (faltan duración o RPE)':fmtN(internalTrainingLoad(w),0)+' UA'+(ev.estimated?' (duración estimada)':''))+' | Duración: '+(ev.seconds?timeFmt(ev.seconds):'—')+(ev.estimated?' (mínima estimada)':'')+' | RPE global '+(num(w.effort)??'—')+'/10'});
+   if(ev.underreported)items.push({kind:'warn',text:'DURACIÓN INCOHERENTE: total anotado/Polar '+timeFmt(ev.observed)+'; mínimo de series '+timeFmt(ev.series.seconds)+' ('+timeFmt(ev.series.workSeconds)+' de esfuerzo + '+timeFmt(ev.series.restSeconds)+' de recuperaciones '+(ev.series.estimated?'previstas':'reales')+'). Revisar la lectura Polar. No se cuenta descanso tras la última serie.'});
+  }
   if(num(w.muscleDiscomfort)!==null||w.painArea)items.push({kind:'item',text:'Molestia: '+(num(w.muscleDiscomfort)??'—')+'/10 | Zona: '+(w.painArea||'—')+' | Momento: '+(w.painMoment||'—')+' | Día siguiente: '+(w.painNextDay||'—')});
   if(w.type==='gym'){
    const x=reportGymState(w);
@@ -1331,11 +1380,14 @@ function exportReportPdf(scope){
    if(x.done>0&&x.weightedSets===0&&(w.exercises||[]).some(ex=>!isTimedGymExercise(ex)))items.push({kind:'warn',text:'No hay series de fuerza con kilos y repeticiones reales. Los ejercicios de tiempo (plancha) se registran solo en segundos.'});
   }else{
    const dist=['run','walk'].includes(w.type)&&num(c.distance)!==null?fmtN(c.distance,2)+' km':w.type==='swim'&&swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'';
-   const detail=[dist,c.duration?'Duración '+c.duration:'',num(c.avgHr)!==null?'FC media '+fmtN(c.avgHr,0):''].filter(Boolean).join('  |  ');
+   const evRun=w.type==='run'?durationEvidence(w):null;
+   const displayDuration=evRun?.underreported?`Duración mínima ${timeFmt(evRun.seconds)} (Polar ${c.duration} incompatible)`:c.duration?'Duración '+c.duration:'';
+   const detail=[dist,displayDuration,num(c.avgHr)!==null?'FC media '+fmtN(c.avgHr,0):''].filter(Boolean).join('  |  ');
    if(detail)items.push({kind:'item',text:detail});
+   if(w.type==='swim')items.push({kind:'item',text:'Natación | Metros reales: '+(swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'sin registrar')+' | Duración real: '+(parseTime(c.duration)>0?timeFmt(parseTime(c.duration)):(workoutMinutes(w)>0?clockMinutesText(workoutMinutes(w)):'sin registrar'))+' | origen: '+(w.polarSourceId?'Polar / registro manual':'registro manual')});
    if(w.type==='run'){
     const zones=Object.entries(c.zoneMins||{}).filter(([z,v])=>/^Z[1-6]$/.test(z)&&num(v)!==null&&num(v)>0);
-    items.push({kind:'item',text:zones.length?'Tiempo real por zonas FC: '+zones.map(([z,v])=>z+' '+fmtN(v,1)+' min').join(' | '):'Tiempo por zonas FC: no disponible (Polar no ha enviado datos o no se han anotado).'});
+    items.push({kind:'item',text:zones.length?'Tiempo real por zonas FC: '+zones.map(([z,v])=>z+' '+clockMinutesText(v)).join(' | '):'Tiempo por zonas FC: no disponible (Polar no ha enviado datos o no se han anotado).'});
     const metrics=[`Calentamiento: ${reportMetric(w.warmupMin,' min')}`,`Vuelta a la calma: ${reportMetric(w.cooldownMin,' min')}`,`RPE sesión: ${reportMetric(w.effort,'/10')}`,`Molestias musculares: ${reportMetric(w.muscleDiscomfort,'/10')}`];
     items.push({kind:'item',text:metrics.join('  |  ')});
     for(const [i,it] of (w.intervals||[]).entries()){
@@ -1344,7 +1396,7 @@ function exportReportPdf(scope){
      const real=['real '+(it.actualTime||'—'),num(it.actualDistance)>0?fmtN(it.actualDistance,0)+' m':'metros s/d',intervalRealPace(it)||'ritmo s/d'].join(' | ');
      items.push({kind:'set',text:`${timed?'Bloque':'Serie'} ${i+1} · ${goal} · ${real}`});
      items.push({kind:'set',text:`FC media ${reportMetric(it.avgHr,' ppm')} · FC máxima ${reportMetric(it.maxHr,' ppm')}${i<(w.intervals||[]).length-1?' · FC fin recup. '+reportMetric(it.recoveryEndHr,' ppm'):''}`});
-     items.push({kind:'set',text:i<(w.intervals||[]).length-1?`Recuperación entre rep.: ${num(it.restSec)===null?'sin duración':fmtN(it.restSec,0)+' s'} · ${recoveryLabel(it.recoveryType)} · RPE: ${reportMetric(it.rpe,'/10')}`:`Última repetición (sin recuperación posterior) · RPE: ${reportMetric(it.rpe,'/10')}`});
+     items.push({kind:'set',text:i<(w.intervals||[]).length-1?`Descanso previsto ${num(it.restSec)===null?'s/d':timeFmt(it.restSec)} | Descanso REAL ${num(it.actualRestSec)===null?'sin registrar':timeFmt(it.actualRestSec)} | ${recoveryLabel(it.recoveryType)} | RPE ${reportMetric(it.rpe,'/10')}`:`Última repetición: sin descanso entre series posterior | RPE ${reportMetric(it.rpe,'/10')}`});
     }
    }
    if(w.type==='swim')for(const d of w.drills||[]){items.push({kind:'set',text:swimDrillLabel(d)+' | '+(num(d.distanceActual)!==null?'real '+fmtN(d.distanceActual,0)+' m':'objetivo '+fmtN(d.distancePlan,0)+' m')});}
@@ -1362,6 +1414,12 @@ function exportReportPdf(scope){
   items.push({kind:'section',text:'Marcas de ejercicios por tiempo'});
   const byTime={};timedSets.forEach(st=>{const k=String(st.name||'Ejercicio').toLocaleLowerCase('es');if(!byTime[k]||st.reps>byTime[k].reps)byTime[k]=st;});
   Object.values(byTime).sort((a,b)=>b.reps-a.reps).forEach(st=>items.push({kind:'exercise',strong:true,text:st.name+'  |  Mejor serie: '+fmtN(st.reps,0)+' segundos  |  '+fmtDate(st.date)}));
+ }
+ // Avisar de posibles duplicados de carrera sin fusionar sesiones de verdad distintas.
+ const runDays={};for(const w of workouts.filter(w=>w.type==='run'&&!w.sessionOutcome)){(runDays[w.date]??=[]).push(w);}
+ const ambiguous=Object.entries(runDays).filter(([date,a])=>a.length>1&&a.some(w=>w.polarSourceId));
+ if(ambiguous.length){items.push({kind:'section',text:'Revisión de sesiones de carrera potencialmente duplicadas'});
+  for(const [date,a] of ambiguous)items.push({kind:'warn',text:fmtDate(date)+' | '+a.length+' registros de carrera (incluye Polar). '+a.map(w=>w.title+' '+(w.startClock||'hora s/d')+' '+(w.cardio?.duration||'duración s/d')+' '+(num(w.cardio?.distance)??'distancia s/d')+' km').join(' / ')+' | Revisar antes de fusionar. Pueden ser entrenos distintos.'});
  }
  items.push({kind:'section',text:'Actividad y recuperación - Polar Flow'});
  if(!daily.length)items.push({kind:'item',text:'No hay métricas diarias de Polar disponibles para este período.'});
@@ -1421,19 +1479,21 @@ function renderGym(){
  <div class="row" style="margin-top:12px"><button class="soft" data-action="add-exercise" type="button">＋ Añadir ejercicio</button><button data-action="copy-gym-all" type="button">Copiar toda la planificación a resultados</button></div>`;
 }
 function renderRun(){const c=draft.cardio||{},intervals=draft.intervals||[];
- const secs=parseTime(c.duration),kms=num(c.distance),pace=(kms>0&&secs>0)?formatPaceKm(secs/kms):null;
+ const secs=parseTime(c.duration),kms=num(c.distance),pace=(kms>0&&secs>0&&!durationEvidence(draft).underreported)?formatPaceKm(secs/kms):null;
  const paceBadge=pace?`<div class="inline-note"><b>Datos reales:</b> ${fmtN(kms,2)} km · ${esc(c.duration)} · ${pace}/km${draft.polarSourceId?' · Polar':''}. El promedio puede incluir descansos.</div>`:'';
  const mode=runIntervalMode(draft);
+ const durations=durationEvidence(draft),intervalMinimum=durations.series;
+ const durationWarning=intervalMinimum?.valid?`<div class="inline-note"><b>Series + descansos: ${timeFmt(intervalMinimum.seconds)}</b> (${timeFmt(intervalMinimum.workSeconds)} corriendo + ${timeFmt(intervalMinimum.restSeconds)} recuperando; sin contar la última recuperación). ${intervalMinimum.estimated?'Recuperaciones previstas: duración mínima estimada, no medición exacta.':'Recuperaciones reales anotadas.'}${durations.underreported?` <b>⚠ Duración registrada ${timeFmt(durations.observed)} incompatible: revisar Polar.</b>`:''}</div>`:'';
  const polarLapInfo=draft.polarSourceId?`<p class="help">Vueltas Polar disponibles: ${(draft.polarLaps||[]).length}. Solo se completan repeticiones cuando las vueltas coinciden de forma inequívoca. La FC por vuelta depende de los datos TCX. Si una vuelta incluye descansos, no se usará como tiempo real.</p><button type="button" class="small soft" data-action="review-polar-laps">Revisar tiempos automáticos dudosos</button>`:'';
  const zones=Object.entries(c.zoneMins||{Z1:null,Z2:null,Z3:null,Z4:null,Z5:null,Z6:null}).map(([z,v])=>field(z+' (min)','cardio.zoneMins.'+z,v,'number','min="0" step="0.1"')).join('');
- return `${paceBadge}<div class="grid3">${field('Distancia prevista (km)','cardio.plannedDistance',c.plannedDistance,'number','min="0" step="0.01"')}${field('Ritmo objetivo (min/km)','cardio.plannedPace',c.plannedPace,'text')}${field('Distancia real (km)','cardio.distance',c.distance,'number','min="0" step="0.01"')}${field('Tiempo total (mm:ss o hh:mm:ss)','cardio.duration',c.duration,'text')}${field('FC media de sesión (ppm)','cardio.avgHr',c.avgHr,'number','min="0" max="240"')}${field('FC máxima de sesión (ppm)','cardio.maxHr',c.maxHr,'number','min="0" max="240"')}</div>
+ return `${paceBadge}${durationWarning}<div class="grid3">${field('Distancia prevista (km)','cardio.plannedDistance',c.plannedDistance,'number','min="0" step="0.01"')}${field('Ritmo objetivo (min/km)','cardio.plannedPace',c.plannedPace,'text')}${field('Distancia real (km)','cardio.distance',c.distance,'number','min="0" step="0.01"')}${field('Tiempo total (mm:ss o hh:mm:ss)','cardio.duration',c.duration,'text')}${field('FC media de sesión (ppm)','cardio.avgHr',c.avgHr,'number','min="0" max="240"')}${field('FC máxima de sesión (ppm)','cardio.maxHr',c.maxHr,'number','min="0" max="240"')}</div>
  <div class="borderline"></div><h3>Preparación y sensaciones</h3><div class="grid4">${field('Calentamiento (min)','warmupMin',draft.warmupMin,'number','min="0" max="180" step="0.5"')}${field('Vuelta a la calma (min)','cooldownMin',draft.cooldownMin,'number','min="0" max="180" step="0.5"')}<div class="help">RPE global: en Carga de sesión</div><div class="help">Molestias: en Carga de sesión</div></div>
  <div class="borderline"></div><div class="sectionhead"><h3>Series de carrera</h3><div class="row"><button type="button" class="soft small" data-action="add-interval">＋ Añadir serie</button><button type="button" class="small" data-action="run-3x6-example">Ejemplo: 3 × 6 min progresivas</button></div></div>
  <div class="run-mode-choice"><span class="help">Tipo de entrenamiento:</span><button type="button" class="${mode==='distance'?'primary':'small'}" data-action="run-mode-distance">Por distancia (400 m, 500 m…)</button><button type="button" class="${mode==='time'?'primary':'small'}" data-action="run-mode-time">Por tiempo (3 × 6 min…)</button></div>
  <p class="help">Ritmo real calculado a partir de metros y tiempo reales. Pulsaciones de cada serie y de la recuperación solo si Polar las entrega o si las anotas manualmente. ${mode==='time'?'Define duración y ritmo rápido/lento por cada bloque.':'Descansos orientativos por metros con opción Auto.'}</p>${polarLapInfo}
  ${intervals.length?intervals.map((iv,i)=>`<div class="interval-card-v39"><h4><span>${mode==='time'?'Bloque':'Serie'} ${i+1}</span><button type="button" class="danger small" data-action="remove-interval" data-i="${i}">Eliminar</button></h4>
  ${mode==='time'?`<div class="grid3">${field('Duración objetivo (mm:ss)',`intervals.${i}.plannedTime`,iv.plannedTime||'6:00','text','placeholder="6:00"')}${field('Ritmo rápido (/km)',`intervals.${i}.targetPaceFast`,iv.targetPaceFast||'5:25','text','placeholder="5:25"')}${field('Ritmo lento (/km)',`intervals.${i}.targetPaceSlow`,iv.targetPaceSlow||'5:40','text','placeholder="5:40"')}</div>`:`<div class="grid2">${field('Metros objetivo',`intervals.${i}.distance`,iv.distance,'number','min="0" step="1"')}${field('Tiempo objetivo',`intervals.${i}.plannedTime`,iv.plannedTime,'text','placeholder="1:48"')}</div>`}
- <div class="grid4">${field('Tiempo real',`intervals.${i}.actualTime`,iv.actualTime,'text','placeholder="6:03"')}${field('Metros reales',`intervals.${i}.actualDistance`,iv.actualDistance,'number','min="0" step="0.1"')}${i<intervals.length-1?`${field('Recuperación entre series (s)',`intervals.${i}.restSec`,mode==='distance'&&autoRestEnabled(iv)?recommendedRestSec(iv.distance):iv.restSec,'number','min="0" max="1800" step="5"')}${selectField('Tipo de recuperación',`intervals.${i}.recoveryType`,effectiveRecoveryType(iv),[['walk','Caminando'],['jog','Trotando'],['stop','Parado']])}`:'<div class="help">Última serie: sin descanso posterior entre repeticiones.</div>'}</div>
+ <div class="grid4">${field('Tiempo real',`intervals.${i}.actualTime`,iv.actualTime,'text','placeholder="6:03"')}${field('Metros reales',`intervals.${i}.actualDistance`,iv.actualDistance,'number','min="0" step="0.1"')}${i<intervals.length-1?`${field('Descanso previsto (s)',`intervals.${i}.restSec`,mode==='distance'&&autoRestEnabled(iv)?recommendedRestSec(iv.distance):iv.restSec,'number','min="0" max="1800" step="5"')}${field('Descanso REAL (s, opcional)',`intervals.${i}.actualRestSec`,iv.actualRestSec,'number','min="0" max="1800" step="1"')}${selectField('Tipo de recuperación',`intervals.${i}.recoveryType`,effectiveRecoveryType(iv),[['walk','Caminando'],['jog','Trotando'],['stop','Parado']])}`:'<div class="help">Última serie: sin descanso posterior entre repeticiones.</div>'}</div>
  ${mode==='distance'&&i<intervals.length-1?`<label class="rest-auto-check" style="margin-bottom:12px"><input type="checkbox" data-path="intervals.${i}.restAuto" ${autoRestEnabled(iv)?'checked':''}> Descanso automático según metros</label>`:''}
  <div class="grid4">${field('FC media serie (ppm)',`intervals.${i}.avgHr`,iv.avgHr,'number','min="0" max="240"')}${field('FC máxima serie (ppm)',`intervals.${i}.maxHr`,iv.maxHr,'number','min="0" max="240"')}${i<intervals.length-1?field('FC fin recuperación (ppm)',`intervals.${i}.recoveryEndHr`,iv.recoveryEndHr,'number','min="0" max="240"'):'<div class="help">FC final sin recuperación posterior.</div>'}${field('RPE serie (1–10)',`intervals.${i}.rpe`,iv.rpe,'number','min="1" max="10"')}</div>
  <p class="help">Ritmo real: <b>${intervalRealPace(iv)||'Pendiente de datos'}</b>${mode==='time'?` · Objetivo: ${esc(timeIntervalPaceBand(iv))}/km`:''}${iv.polarSuspect?' · ⚠ Revisa parcial: Polar pudo incluir recuperación':iv.polarLap?' · Parcial compatible de Polar':''}</p></div>`).join(''):'<div class="help">No hay intervalos todavía. Añádelos o utiliza el ejemplo de 3 × 6 minutos.</div>'}
@@ -1485,9 +1545,9 @@ function renderWorkoutModal(){
  ${draft.sessionOutcome?`<div class="meta">Cambio registrado: ${draft.changedAt?new Date(draft.changedAt).toLocaleString('es-ES'):'Fecha histórica no registrada'}</div>`:''}${draft.sessionOutcome?area('Motivo del cambio (opcional)','changeReason',draft.changeReason||'',2):''}</div>
  ${content}<div class="borderline"></div><div class="grid3">${selectField('Estado físico previo','wellbeing',draft.wellbeing||'Óptimo',[['Óptimo','Óptimo'],['Fatiga leve','Fatiga leve'],['Sobrecarga','Sobrecarga'],['Molestias','Molestias / dolor']])}<div class="help">Completa el RPE global en el apartado «Carga de sesión».</div><div class="formfield"><label>Estado de la sesión</label><label class="checkline"><input type="checkbox" data-path="done" ${draft.done?'checked':''} ${draft.sessionOutcome?'disabled':''}> Entrenamiento realizado</label></div></div>
  <div class="borderline"></div><h3>Carga de sesión y molestias</h3>
- <div class="grid3">${field('Duración total (min) · real','sessionDurationMin',draft.sessionDurationMin,'number','min="0" max="1440" step="0.01" placeholder="Automática desde Polar u horas"')}${field('RPE global de la sesión (1–10)','effort',draft.effort,'number','min="1" max="10" step="1"')}${field('Molestias (0–10)','muscleDiscomfort',draft.muscleDiscomfort,'number','min="0" max="10" step="1"')}</div>
+ <div class="grid3">${field('Duración total (mm:ss) · real','sessionDurationClockText',workoutMinutes(draft)>0?clockMinutesText(workoutMinutes(draft)):'','text','placeholder="14:25"')}${field('RPE global de la sesión (1–10)','effort',draft.effort,'number','min="1" max="10" step="1"')}${field('Molestias (0–10)','muscleDiscomfort',draft.muscleDiscomfort,'number','min="0" max="10" step="1"')}</div>
  <div class="grid3" style="margin-top:11px">${draft.type==='walk'||draft.type==='padel'?'<div class="help">La hora de inicio está arriba, en la actividad.</div>':field('Hora de inicio (real)','startClock',draft.startClock||'','time')}${field('Hora de finalización (real)','endClock',draft.endClock||'','time')}<div class="formfield"><label>Procedencia de la duración</label><div class="inline-note">${draft.sessionDurationSource==='manual'?'Corregida manualmente':draft.sessionDurationSource==='polar'?'Polar Flow':draft.sessionDurationSource==='clock'?'Hora inicio-fin':draft.sessionDurationSource==='cardio'?'Duración real del deporte':'Sin duración real disponible'}</div></div></div>
- <div class="help">Duración total real: Polar o diferencia entre horas de inicio y fin; también puedes introducirla manualmente. No se calcula a partir de series previstas. RPE global y duración generan la carga interna (UA). Si faltan, se indica sin datos.</div>
+ <div class="help">Duración total real: Polar o diferencia entre horas de inicio y fin; también puedes introducirla manualmente. Para series con parciales reales, se verifica que la duración no sea inferior al esfuerzo más los descansos entre repeticiones; si solo hay descansos previstos se marca como estimación. RPE global y duración generan la carga interna (UA). Si faltan, se indica sin datos.</div>
  <div class="grid3" style="margin-top:12px">${field('Zona corporal','painArea',draft.painArea||'','text','placeholder="Isquio derecho"')}${selectField('Momento de molestia','painMoment',draft.painMoment||'',[['','No indicado'],['antes','Antes'],['durante','Durante'],['despues','Después']])}${selectField('Al día siguiente','painNextDay',draft.painNextDay??'',[['','Sin evaluar'],['si','Sí'],['no','No']])}${field('Días hasta recuperar (si los sabes)','recoveryDays',draft.recoveryDays,'number','min="0" max="365" step="1"')}${field('Ejercicio asociado','painExercise',draft.painExercise||'','text','placeholder="5×400 m"')}</div>
  ${area('Notas generales / sensaciones / molestias','note',draft.note,3)}</div>
  <div class="dialogfoot"><div class="row"><button type="button" class="small danger" data-action="delete-workout">Eliminar sesión</button><button type="button" class="small" data-action="close-modal">Cancelar</button></div><div class="row"><button type="button" data-action="save-workout">${draft.type==='gym'?'Guardar progreso':'Guardar cambios'}</button><button type="button" class="primary" data-action="finish-workout" ${draft.sessionOutcome?'disabled':''}>${draft.done?'✓ Guardar realizada':draft.type==='swim'?'✓ Marcar piscina hecha':draft.type==='gym'?'✓ Finalizar gimnasio':'✓ Marcar realizada'}</button></div></div>`;
@@ -1508,13 +1568,20 @@ function handleFormChange(el){
    else if(old.sessionOutcome==='replaced'){updated.originalPlan=old.originalPlan;updated.sessionOutcome='replaced';updated.changeReason=old.changeReason||'';updated.changedAt=old.changedAt||new Date().toISOString();}
    draft=updated;renderWorkoutModal();return;
   }
+  if(path==='sessionDurationClockText'){
+   const secs=parseTime(value);
+   // Campo de edición en mm:ss; la base sigue guardando minutos para compatibilidad.
+   draft.sessionDurationMin=secs!==null&&secs>0?secs/60:null;
+   draft.sessionDurationSource=secs!==null&&secs>0?'manual':null;
+   return;
+  }
   let intervalMatch=path.match(/^intervals\.(\d+)\.(distance|restSec|restAuto)$/);
   let iv=intervalMatch?draft.intervals?.[Number(intervalMatch[1])]:null;
   const priorAuto=iv?autoRestEnabled(iv):false;
   setNested(draft,path,value);
   if(path==='sessionDurationMin')draft.sessionDurationSource=num(value)>0?'manual':null;
   if((path==='startClock'||path==='endClock')&&draft.sessionDurationSource!=='manual'){
-   if(applyAutomaticSessionDuration(draft)){const minInput=$('modalContent')?.querySelector('[data-path="sessionDurationMin"]');if(minInput)minInput.value=draft.sessionDurationMin??'';}
+   if(applyAutomaticSessionDuration(draft)){const minInput=$('modalContent')?.querySelector('[data-path="sessionDurationClockText"]');if(minInput)minInput.value=workoutMinutes(draft)>0?clockMinutesText(workoutMinutes(draft)):'';}
   }
   if(/^intervals\.\d+\.(actualTime|actualDistance)$/.test(path)){const interval=draft.intervals?.[Number(path.split('.')[1])];if(interval)interval.polarLap=false;}
   const lapMatch=path.match(/^drills\.(\d+)\.laps(Plan|Actual)$/);
@@ -1925,8 +1992,12 @@ function applyPolarLaps(w,laps){
   if(num(it.maxHr)==null&&num(lap.maxHr)!=null){it.maxHr=lap.maxHr;changed++;}
   // El pulso final de una recuperación solo se utiliza si Polar registra
   // explícitamente una vuelta posterior compatible con el descanso previsto.
-  const next=laps[index+1];const rest=num(it.restSec);if(i<intervals.length-1&&num(it.recoveryEndHr)==null&&next&&rest>0&&num(next.endHr)>0&&num(next.durationSec)>0&&
-   Math.abs(next.durationSec-rest)<=Math.max(20,rest*.3)&&num(next.distanceMeters)<lap.distanceMeters*.75){it.recoveryEndHr=next.endHr;changed++;}
+  const next=laps[index+1];const rest=num(it.restSec);
+  if(i<intervals.length-1&&next&&rest>0&&num(next.durationSec)>0&&
+   Math.abs(next.durationSec-rest)<=Math.max(20,rest*.3)&&num(next.distanceMeters)<lap.distanceMeters*.75){
+   if(num(it.actualRestSec)===null){it.actualRestSec=Math.round(next.durationSec);changed++;}
+   if(num(it.recoveryEndHr)==null&&num(next.endHr)>0){it.recoveryEndHr=next.endHr;changed++;}
+  }
  });
  return changed+fixed;
 }
@@ -2146,6 +2217,7 @@ document.addEventListener('click',e=>{
  case 'edit-workout':openWorkout(el.dataset.id);break;
  case 'quick-complete':quickCompleteWorkout(el.dataset.id);break;
  case 'review-polar-duplicates':reviewPolarDuplicates();break;
+ case 'review-run-duplicates':reviewSameDayRuns();break;
  case 'close-modal':closeModal();break;
  case 'mark-cancelled':changeWorkoutOutcome('cancelled');break;
  case 'replace-rest':changeWorkoutOutcome('replaced');break;
