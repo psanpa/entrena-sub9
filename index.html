@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.15 · Mejoras de gimnasio y récords</title>
+<title>ENTRENA SUB9 v3.16 · Progresión gimnasio integrada</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -537,7 +537,7 @@ function gymRecords(){
  // Nunca usar plannedKg/plannedReps para récords. Incluye series guardadas en sesiones pendientes.
  const records={};
  db.workouts.filter(w=>w.type==='gym').forEach(w=>(w.exercises||[]).forEach(e=>{
-  const key=String(e.name||'').toLocaleLowerCase('es').trim();if(!key)return;
+  const key=gymNameKey(e.name);if(!key)return;
   const sets=(e.sets||[]).flatMap((st,idx)=>{
    const reps=num(st.actualReps);if(!(reps>0))return [];
    const unit=gymUnit(e),kg=unit==='s'?null:num(st.actualKg);
@@ -1021,7 +1021,7 @@ function lineChart(data,unit='',invert=false){
  let grid=[0,.5,1].map(t=>{let y=ymax-(ymax-ymin)*t;return `<line x1="44" x2="650" y1="${y}" y2="${y}" stroke="#37516a" stroke-dasharray="3 5"/><text class="chartaxis" x="4" y="${y+4}">${fmtN(lo+(hi-lo)*t,1)}</text>`}).join('');
  return `<div class="chartwrap"><svg viewBox="0 0 670 225" role="img" aria-label="Gráfico de evolución"><defs><linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67dfb7" stop-opacity=".26"/><stop offset="100%" stop-color="#67dfb7" stop-opacity="0"/></linearGradient></defs>${grid}<path d="${path} L ${px(data.length-1)} ${ymax} L ${px(0)} ${ymax} Z" fill="url(#areaGradient)"/><path d="${path}" fill="none" stroke="#72e6c2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${data.map((o,i)=>`<circle cx="${px(i)}" cy="${py(o.y)}" r="4.3" fill="#79eac5" stroke="#122638" stroke-width="2"><title>${esc(o.date)} · ${fmtN(o.y,1)} ${esc(unit)}</title></circle>`).join('')}<text class="chartaxis" x="44" y="206">${fmtDate(data[0].date)}</text><text class="chartaxis" x="650" y="206" text-anchor="end">${fmtDate(data[data.length-1].date)}</text></svg></div>`;
 }
-function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(),key=statExercise.toLowerCase();if(!rec[key]&&keys.length){key=keys[0];statExercise=rec[key].name}let selected=rec[key];
+function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(),key=gymNameKey(statExercise);if(!rec[key]&&keys.length){key=keys[0];statExercise=rec[key].name}let selected=rec[key];
  let selectedSets=selected?.sets||[],isTimedStat=selectedSets.some(st=>st.unit==='s'),maxKg=isTimedStat?bestOf(selectedSets.map(st=>st.reps),'max'):bestOf(selectedSets.map(st=>st.kg),'max'),maxE1rm=isTimedStat?null:bestOf(selectedSets.map(s=>s.e1rm),'max');
  let gymChart=selected?selected.sessions.map(ss=>({date:ss.date,y:Math.max(0,...ss.sets.map(st=>isTimedStat?st.reps:(st.e1rm||0)))})).filter(x=>x.y>0).sort((a,b)=>a.date.localeCompare(b.date)):[];
  let runners=c.run.filter(w=>nz(w.cardio?.distance)>0&&parseTime(w.cardio?.duration)>0).sort((a,b)=>a.date.localeCompare(b.date));let paceData=runners.map(w=>({date:w.date,y:parseTime(w.cardio.duration)/nz(w.cardio.distance)/60}));
@@ -2350,7 +2350,7 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
 .week-edit-label input{width:100%;min-width:100px;margin-top:3px}
 .week-targets td:nth-child(4){min-width:220px}.week-targets td:nth-child(5){min-width:135px}
 </style>
-<!-- v3.15: seguimiento y registro de progresos de gimnasio, integrado en index.html -->
+<!-- v3.16: mejora visual integrada en el panel existente de progresión por ejercicio -->
 <script>
 /* ENTRENA SUB9 v3.15 — seguimiento de progreso de gimnasio.
  * Añadir con código integrado en este archivo HTML
@@ -2547,9 +2547,88 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
       ${summaryMarkup()}<button class="small soft" data-tab="estadisticas" style="margin-top:12px">Ver historial de todas las series</button></section>`;
   };
 
+  // v3.16: integrate the records into the EXISTING "Progresión por ejercicio" card.
+  // Its normal table and Epley graph remain in place, while real session history,
+  // previous comparison and a note on missing days appear immediately alongside them.
+  function sessionMetric(rows) {
+    const summary = exerciseSummary(rows);
+    if (summary.timed) return `${nfmt(summary.bestSeconds,0)} s`;
+    if (summary.bestKg !== null) return `${nfmt(summary.bestKg)} kg × ${nfmt(summary.bestAtMaxKg,0)} rep.`;
+    if (summary.bestNoWeightReps !== null) return `${nfmt(summary.bestNoWeightReps,0)} rep. sin peso anotado`;
+    return 'Sin registro';
+  }
+
+  function sessionAchievements(current, previous) {
+    if (!previous.length) return ['Marca inicial'];
+    const now = exerciseSummary(current), old = exerciseSummary(previous);
+    const items = [];
+    if (now.timed) {
+      if (now.bestSeconds !== null && old.bestSeconds !== null && now.bestSeconds > old.bestSeconds)
+        items.push(`🏅 Tiempo: ${nfmt(old.bestSeconds,0)} → ${nfmt(now.bestSeconds,0)} s`);
+      else if (old.bestSeconds === null && now.bestSeconds !== null)
+        items.push('Primera marca de tiempo');
+      return items.length ? items : ['Sin nuevo récord'];
+    }
+    if (now.bestKg !== null && old.bestKg !== null && now.bestKg > old.bestKg)
+      items.push(`🏅 Peso: ${nfmt(old.bestKg)} → ${nfmt(now.bestKg)} kg`);
+    else if (now.bestKg !== null && old.bestKg === null)
+      items.push('Primera marca con peso real');
+    for (const load of [...new Set(current.filter(x=>x.kg>0).map(x=>x.kg))]) {
+      const currentReps = maxOf(current.filter(x=>x.kg===load).map(x=>x.reps));
+      const priorReps = maxOf(previous.filter(x=>x.kg===load).map(x=>x.reps));
+      if (priorReps !== null && currentReps > priorReps)
+        items.push(`🏅 ${nfmt(load)} kg: ${nfmt(priorReps,0)} → ${nfmt(currentReps,0)} rep.`);
+    }
+    if (now.bestE1rm !== null && old.bestE1rm !== null && now.bestE1rm > old.bestE1rm + .001)
+      items.push(`🏅 1RM estimado: ${nfmt(old.bestE1rm)} → ${nfmt(now.bestE1rm)} kg`);
+    const nowUnloaded = maxOf(current.filter(x=>!x.timed && !(x.kg>0)).map(x=>x.reps));
+    const wasUnloaded = maxOf(previous.filter(x=>!x.timed && !(x.kg>0)).map(x=>x.reps));
+    if (nowUnloaded !== null && wasUnloaded !== null && nowUnloaded>wasUnloaded)
+      items.push(`🏅 Repeticiones sin peso: ${nfmt(wasUnloaded,0)} → ${nfmt(nowUnloaded,0)}`);
+    return items.length ? [...new Set(items)] : ['Sin nuevo récord'];
+  }
+
+  function selectedExerciseProgressMarkup() {
+    const key=keyName(statExercise);
+    const records=savedGymSets().filter(r=>r.key===key);
+    if (!records.length) return `<div class="inline-note" style="margin-top:15px">Todavía no constan series reales de este ejercicio. Abre tu gimnasio, introduce <b>Real kg</b> y <b>Real reps</b> y pulsa <b>Guardar progreso</b>.</div>`;
+    const map=new Map();
+    records.forEach(r=>{
+      if (!map.has(r.id)) map.set(r.id,{id:r.id,date:r.date,rows:[]});
+      map.get(r.id).rows.push(r);
+    });
+    const sessions=[...map.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id));
+    let history=[];
+    const historyRows=sessions.map((s,i)=>{
+      const flags=sessionAchievements(s.rows,history);
+      history.push(...s.rows);
+      const summary=exerciseSummary(s.rows);
+      return {date:s.date,metric:sessionMetric(s.rows),e1rm:summary.bestE1rm,
+        improvement:flags,first:i===0};
+    });
+    const days=new Set(sessions.map(s=>s.date));
+    const last=historyRows.at(-1);
+    const anyImprovement=historyRows.slice(1).some(r=>r.improvement.some(t=>t.startsWith('🏅')));
+    const tips=days.size===1
+      ? `<p class="inline-note" style="margin-top:10px"><b>Solo hay datos de ${html(dateText(last.date))}.</b> El gráfico muestra un punto porque no existe una segunda fecha guardada para comparar. Si ya entrenaste después, revisa que hayas introducido los valores <b>reales</b> en la nueva sesión y que se haya sincronizado.</p>`
+      : `<p class="help" style="margin-top:10px">${sessions.length} sesiones reales en ${days.size} fechas. ${anyImprovement?'Se han identificado nuevas marcas respecto a registros anteriores.':'Por ahora no consta un nuevo récord frente a sesiones anteriores.'}</p>`;
+    return `<section style="margin:17px 0 14px" aria-label="Mejoras registradas del ejercicio seleccionado">
+      <h3 style="margin:0 0 6px">🏅 Progreso y récords de ${html(statExercise)}</h3>
+      <p class="help">Comparación de tus sesiones reales, ordenadas por fecha. Una primera sesión es tu marca inicial, no una mejora. El 1RM es <b>estimado</b>, no un peso levantado.</p>
+      ${tips}
+      <div class="table-scroll" style="margin-top:10px"><table class="real-sets-table" style="min-width:540px">
+       <thead><tr><th>Fecha</th><th>Mejor serie real</th><th>1RM estimado</th><th>Resultado frente a anteriores</th></tr></thead>
+       <tbody>${historyRows.slice().reverse().map(r=>`<tr><td>${html(dateText(r.date))}</td><td><b>${html(r.metric)}</b></td><td>${r.e1rm===null?'—':nfmt(r.e1rm)+' kg'}</td><td>${r.improvement.map(html).join(' · ')}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <p class="help" style="margin-top:10px">¿No aparece tu última sesión? Comprueba los campos <b>Real kg</b> y <b>Real reps</b> (o segundos), guarda el gimnasio y revisa <b>Nube → Cambios pendientes / Conflictos</b>.</p>
+    </section>`;
+  }
+
   const baseRenderStats = renderStats;
   renderStats = function (...args) {
-    return baseRenderStats.apply(this,args) + fullHistoryMarkup();
+    const original = baseRenderStats.apply(this,args);
+    const section = '<h3 style="margin-top:15px">Series reales guardadas</h3>';
+    return original.replace(section, selectedExerciseProgressMarkup() + section) + fullHistoryMarkup();
   };
 
   const baseRenderGym = renderGym;
