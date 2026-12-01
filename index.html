@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.16 · Progresión gimnasio integrada</title>
+<title>ENTRENA SUB9 v3.19 · Ejercicios configurables</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -140,12 +140,12 @@ const ADDITIONAL_GYM_EXERCISES=[
  'Elevaciones laterales','Pájaros con mancuernas','Face pull','Curl de bíceps',
  'Curl martillo','Extensión de tríceps en polea','Remo con mancuerna',
  'Remo en máquina','Jalón agarre neutro','Peso muerto convencional',
- 'Abdominales en polea','Crunch abdominal','Elevaciones de piernas',
+ 'Abdominales en polea','Crunch abdominal','Elevaciones de piernas','Saltos al cajón','Pogos suaves','Pogos','Saltos verticales','Saltos horizontales','Multisaltos','Burpees','Skipping','Saltos a la comba',
  'Zancadas con mancuernas','Step ups','Abducción de cadera','Aductores en máquina'
 ];
 function gymNameKey(v){return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('es').trim();}
 function gymExerciseNames(){
- const all=[...EX.map(x=>x.name),...ADDITIONAL_GYM_EXERCISES,...db.workouts.filter(w=>w.type==='gym').flatMap(w=>(w.exercises||[]).map(e=>e.name))];
+ const all=[...EX.map(x=>x.name),...ADDITIONAL_GYM_EXERCISES,...(db.settings?.gymExerciseCatalog||[]).map(x=>x.name),...db.workouts.filter(w=>w.type==='gym').flatMap(w=>(w.exercises||[]).map(e=>e.name))];
  const m=new Map();all.filter(Boolean).forEach(n=>{const k=gymNameKey(n);if(k&&!m.has(k))m.set(k,n)});
  return [...m.values()].sort((a,b)=>a.localeCompare(b,'es'));
 }
@@ -155,11 +155,11 @@ function lastGymActual(name,untilDate,exceptWorkoutId){
  const key=gymNameKey(name);if(!key)return null;
  const matches=[];
  for(const w of db.workouts){
-  if(w.type!=='gym'||w.id===exceptWorkoutId||(untilDate&&w.date>untilDate))continue;
+  if(w.type!=='gym'||w.id===exceptWorkoutId||w.sessionOutcome||(untilDate&&w.date>untilDate))continue;
   for(const e of w.exercises||[]){if(gymNameKey(e.name)!==key)continue;
    for(const [seriesIndex,st] of (e.sets||[]).entries()){
-    const reps=num(st.actualReps),kg=num(st.actualKg);
-    if(reps>0&&(isTimedGymExercise(e)||kg!==null&&kg>=0))matches.push({date:w.date,updatedAt:w.completedAt||'',seriesIndex,kg:isTimedGymExercise(e)?null:kg,reps,unit:gymUnit(e)});
+    const f=gymFields(e);if(!gymSetRecorded(e,st))continue;
+    matches.push({date:w.date,updatedAt:w.completedAt||'',seriesIndex,kg:f.kg?num(st.actualKg):null,reps:f.reps||f.seconds?num(st.actualReps):null,unit:gymUnit(e),fields:f});
    }
   }
  }
@@ -181,9 +181,9 @@ function chooseGymExercise(index,choice){
  if(ex.name!==choice&&(ex.sets||[]).some(st=>num(st.actualReps)>0)&&!confirm('Este ejercicio ya tiene series reales. ¿Cambiar el nombre conservando sus series?')){renderWorkoutModal();return;}
  const wasBlank=!ex.name||ex.name==='Nuevo ejercicio';
  if(wasBlank){let fresh=newExercise(choice);fresh.id=ex.id;fresh.notes=ex.notes||'';draft.exercises[index]=fresh;}
- else{ex.name=choice;ex.customName=false;const base=EX.find(e=>gymNameKey(e.name)===gymNameKey(choice));ex.unit=isPlankExercise(ex)?'s':(base?.unit||'reps');}
+ else{ex.name=choice;ex.customName=false;delete ex.gymFields;ex.gymFields=gymFields(ex);ex.unit=ex.gymFields.seconds?'s':'reps';}
  const selected=draft.exercises[index],last=lastGymActual(selected.name,draft.date,draft.id);
- if(wasBlank&&last&&last.kg!==null&&selected.unit!=='s'){
+ if(wasBlank&&last&&last.kg!==null&&gymFields(selected).kg){
   selected.sets.forEach(st=>{st.plannedKg=last.kg;});
  }
  renderWorkoutModal();
@@ -192,18 +192,61 @@ function applyLastGymLoad(index){
  const ex=draft?.exercises?.[index];if(!ex)return;
  const last=lastGymActual(ex.name,draft.date,draft.id);
  if(!last){toast('No existe una marca real anterior para este ejercicio.',true);return;}
- for(const set of ex.sets||[]){
-  if(last.unit==='s'){set.plannedReps=last.reps;}
-  else if(last.kg!==null){set.plannedKg=last.kg;}
- }
- renderWorkoutModal();toast('Última marca copiada solo a los objetivos; las series reales siguen vacías.');
+ const f=gymFields(ex);
+ for(const set of ex.sets||[]){if(f.kg&&last.kg!==null)set.plannedKg=last.kg;if((f.reps||f.seconds)&&last.reps!==null)set.plannedReps=last.reps;}
+ renderWorkoutModal();toast('Última marca copiada a los objetivos. No se han rellenado las series reales.');
 }
 function isPlankExercise(ex){return /plancha/i.test(String(ex?.name||''));}
-function isTimedGymExercise(ex){return isPlankExercise(ex)||ex?.unit==='s';}
-function gymUnit(ex){return isTimedGymExercise(ex)?'s':(ex?.unit||'reps');}
+// v3.19: cada ejercicio tiene su propio esquema. Las sesiones antiguas se leen sin migrarlas.
+const GYM_FIELD_PRESETS={
+ fuerza:{kg:true,reps:true,rir:true,seconds:false},
+ fuerzaSimple:{kg:true,reps:true,rir:false,seconds:false},
+ peso:{kg:true,reps:false,rir:false,seconds:false},
+ repeticiones:{kg:false,reps:true,rir:false,seconds:false},
+ repeticionesRir:{kg:false,reps:true,rir:true,seconds:false},
+ tiempo:{kg:false,reps:false,rir:false,seconds:true}
+};
+function gymFields(ex){
+ const explicit=ex?.gymFields;
+ if(explicit&&typeof explicit==='object'){
+  const out={kg:!!explicit.kg,reps:!!explicit.reps,rir:!!explicit.rir,seconds:!!explicit.seconds};
+  if(out.seconds){out.reps=false;out.kg=false;out.rir=false;}
+  if(out.kg||out.reps||out.seconds)return out;
+ }
+ const name=gymNameKey(ex?.name||'');
+ let saved=null;try{saved=(db?.settings?.gymExerciseCatalog||[]).find(x=>gymNameKey(x.name)===name);}catch(_){/* initialDB aún está construyéndose */}
+ if(saved?.fields&&saved.fields!==explicit)return gymFields({gymFields:saved.fields});
+ if(isPlankExercise(ex)||ex?.unit==='s')return {...GYM_FIELD_PRESETS.tiempo};
+ if(/(pogos?|saltos?|brincos?|multisaltos?|burpees|skipping|comba|flexiones|crunch|abdominal|elevaciones de piernas)/i.test(name))return {...GYM_FIELD_PRESETS.repeticiones};
+ if(ex?.unit==='reps'&&EX.some(x=>gymNameKey(x.name)===name&&x.kg===0))return {...GYM_FIELD_PRESETS.repeticiones};
+ return {...GYM_FIELD_PRESETS.fuerza};
+}
+function gymPresetCode(fields){const f=gymFields({gymFields:fields});for(const [k,v] of Object.entries(GYM_FIELD_PRESETS))if(Object.keys(f).every(p=>!!f[p]===!!v[p]))return k;return 'personalizado';}
+function isTimedGymExercise(ex){return gymFields(ex).seconds;}
+function gymUnit(ex){return isTimedGymExercise(ex)?'s':(ex?.unit==='s'?'reps':ex?.unit||'reps');}
+function gymSetRecorded(ex,st){const f=gymFields(ex);return f.seconds||f.reps?num(st.actualReps)>0:f.kg&&num(st.actualKg)>0;}
+function gymPlanSetRecorded(ex,st){const f=gymFields(ex);return f.seconds||f.reps?num(st.plannedReps)>0:f.kg&&num(st.plannedKg)>0;}
 function newExercise(name='Press banca'){
  let x=EX.find(e=>e.name===name)||{name,sets:3,reps:8,kg:null,rest:90,unit:'reps'};
- return {id:id(),name:x.name,unit:x.unit||'reps',restSec:x.rest,notes:'',sets:Array.from({length:x.sets},()=>({plannedReps:x.reps,plannedKg:x.kg,actualReps:null,actualKg:null,rir:null}))};
+ const fields=gymFields({name,unit:x.unit});
+ return {id:id(),name:x.name,unit:fields.seconds?'s':'reps',gymFields:fields,restSec:x.rest,notes:'',sets:Array.from({length:x.sets},()=>({plannedReps:fields.reps||fields.seconds?x.reps:null,plannedKg:fields.kg?x.kg:null,actualReps:null,actualKg:null,rir:null}))};
+}
+function gymSaveProfilesToCatalog(workout){
+ if(workout?.type!=='gym')return;
+ db.settings??={};const all=Array.isArray(db.settings.gymExerciseCatalog)?db.settings.gymExerciseCatalog.slice():[];
+ for(const ex of workout.exercises||[]){
+  const name=String(ex.name||'').trim();if(!name||name==='Nuevo ejercicio')continue;
+  const fields=gymFields(ex),key=gymNameKey(name),idx=all.findIndex(x=>gymNameKey(x.name)===key);
+  const entry={name,fields};if(idx>=0)all[idx]=entry;else all.push(entry);
+ }
+ db.settings.gymExerciseCatalog=all;
+}
+function gymSetFormat(ex,st,planned=false){
+ const f=gymFields(ex),kg=num(st[planned?'plannedKg':'actualKg']),r=num(st[planned?'plannedReps':'actualReps']);
+ if(f.seconds)return r>0?fmtN(r,0)+' s':'—';
+ if(f.kg&&f.reps)return kg>0&&r>0?fmtN(kg,1)+' kg × '+fmtN(r,0)+' rep.':r>0?fmtN(r,0)+' rep. (peso s/d)':kg>0?fmtN(kg,1)+' kg (reps s/d)':'—';
+ if(f.kg)return kg>0?fmtN(kg,1)+' kg':'—';
+ return r>0?fmtN(r,0)+' rep.':'—';
 }
 
 // La rutina predeterminada conserva las ocho actividades y cargas de referencia
@@ -333,12 +376,13 @@ const typeIcon=t=>({gym:'🏋',run:'🏃',swim:'🏊',walk:'🚶',padel:'🎾',t
 
 // Estado de las tareas. Un registro de Polar completa la sesión de natación o carrera;
 // el gimnasio conserva una casilla por ejercicio sin obligar a rellenar kilos.
-function recordedGymSeries(ex){return (ex.sets||[]).filter(st=>num(st.actualReps)!==null).length;}
+// Una serie cuenta como registrada con repeticiones/segundos REALES positivos. El RIR es opcional.
+function recordedGymSeries(ex){return (ex.sets||[]).filter(st=>gymSetRecorded(ex,st)).length;}
 function gymExerciseDone(ex){
  if(ex.completed===true)return true;
  if(ex.completed===false)return false;
  const sets=ex.sets||[];
- return sets.length>0 && sets.every(st=>num(st.actualReps)!==null);
+ return sets.length>0 && sets.every(st=>gymSetRecorded(ex,st));
 }
 // v3.9.1+: las actividades que el usuario ha descartado no se importan otra vez.
 // Los IDs se guardan en ajustes, que ya se sincronizan con Supabase sin modificar SQL.
@@ -529,20 +573,20 @@ function calc(){
  let km=run.reduce((a,w)=>a+nz(w.cardio?.distance),0),meters=swim.reduce((a,w)=>a+swimMeters(w),0);
  // El volumen cuenta series reales GUARDADAS aunque la sesión siga en curso.
  let allSets=db.workouts.filter(w=>w.type==='gym').flatMap(w=>(w.exercises||[]).flatMap(e=>(e.sets||[]).map(s=>({w,e,s}))));
- let volume=allSets.reduce((a,r)=>a+(!isTimedGymExercise(r.e)&&nz(r.s.actualKg)>0&&nz(r.s.actualReps)>0?nz(r.s.actualKg)*nz(r.s.actualReps):0),0);
+ let volume=allSets.reduce((a,r)=>a+(gymFields(r.e).kg&&gymFields(r.e).reps&&nz(r.s.actualKg)>0&&nz(r.s.actualReps)>0?nz(r.s.actualKg)*nz(r.s.actualReps):0),0);
  let best2k=[...done.filter(w=>w.type==='test').map(w=>parseTime(w.tests?.run2k)),...run.filter(w=>Math.abs(nz(w.cardio?.distance)-2)<.02).map(w=>parseTime(w.cardio?.duration))].filter(x=>x>0).sort((a,b)=>a-b)[0]||null;
  return {done,run,swim,gym,km,meters,volume,best2k,allSets};
 }
 function gymRecords(){
- // Nunca usar plannedKg/plannedReps para récords. Incluye series guardadas en sesiones pendientes.
  const records={};
- db.workouts.filter(w=>w.type==='gym').forEach(w=>(w.exercises||[]).forEach(e=>{
+ db.workouts.filter(w=>w.type==='gym'&&!w.sessionOutcome).forEach(w=>(w.exercises||[]).forEach(e=>{
   const key=gymNameKey(e.name);if(!key)return;
+  const f=gymFields(e);
   const sets=(e.sets||[]).flatMap((st,idx)=>{
-   const reps=num(st.actualReps);if(!(reps>0))return [];
-   const unit=gymUnit(e),kg=unit==='s'?null:num(st.actualKg);
+   if(!gymSetRecorded(e,st))return [];
+   const reps=(f.reps||f.seconds)?num(st.actualReps):null,kg=f.kg?num(st.actualKg):null,unit=f.seconds?'s':f.reps?'reps':'kg';
    return [{...st,kg,reps,unit,date:w.date,id:w.id,seriesIndex:idx+1,finished:!!w.done,
-    volume:kg>0?kg*reps:0,e1rm:unit==='reps'&&kg>0&&reps<=12?kg*(1+reps/30):null}];
+    volume:kg>0&&reps>0?kg*reps:0,e1rm:f.kg&&f.reps&&kg>0&&reps>0&&reps<=12?kg*(1+reps/30):null}];
   });
   if(!sets.length)return;
   if(!records[key])records[key]={name:e.name,sets:[],sessions:[]};
@@ -624,7 +668,7 @@ function rangeStats(start,end){
  const w=db.workouts.filter(x=>x.date>=start&&x.date<=end),done=w.filter(x=>x.done&&!x.sessionOutcome&&x.type!=='other');
  const runs=done.filter(x=>x.type==='run'),swims=done.filter(x=>x.type==='swim');
  const gym=w.filter(x=>x.type==='gym'&&!x.sessionOutcome);
- const volume=gym.reduce((tot,x)=>tot+(x.exercises||[]).reduce((a,e)=>a+(isTimedGymExercise(e)?0:(e.sets||[]).reduce((b,s)=>b+(nz(s.actualKg)>0&&nz(s.actualReps)>0?nz(s.actualKg)*nz(s.actualReps):0),0)),0),0);
+ const volume=gym.reduce((tot,x)=>tot+(x.exercises||[]).reduce((a,e)=>a+(!gymFields(e).kg||!gymFields(e).reps?0:(e.sets||[]).reduce((b,s)=>b+(nz(s.actualKg)>0&&nz(s.actualReps)>0?nz(s.actualKg)*nz(s.actualReps):0),0)),0),0);
  const eligible=w.filter(x=>x.date<=today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other'));
  const futurePlanned=w.filter(x=>x.date>today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other')).length;
  const d=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);
@@ -1022,19 +1066,19 @@ function lineChart(data,unit='',invert=false){
  return `<div class="chartwrap"><svg viewBox="0 0 670 225" role="img" aria-label="Gráfico de evolución"><defs><linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67dfb7" stop-opacity=".26"/><stop offset="100%" stop-color="#67dfb7" stop-opacity="0"/></linearGradient></defs>${grid}<path d="${path} L ${px(data.length-1)} ${ymax} L ${px(0)} ${ymax} Z" fill="url(#areaGradient)"/><path d="${path}" fill="none" stroke="#72e6c2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${data.map((o,i)=>`<circle cx="${px(i)}" cy="${py(o.y)}" r="4.3" fill="#79eac5" stroke="#122638" stroke-width="2"><title>${esc(o.date)} · ${fmtN(o.y,1)} ${esc(unit)}</title></circle>`).join('')}<text class="chartaxis" x="44" y="206">${fmtDate(data[0].date)}</text><text class="chartaxis" x="650" y="206" text-anchor="end">${fmtDate(data[data.length-1].date)}</text></svg></div>`;
 }
 function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(),key=gymNameKey(statExercise);if(!rec[key]&&keys.length){key=keys[0];statExercise=rec[key].name}let selected=rec[key];
- let selectedSets=selected?.sets||[],isTimedStat=selectedSets.some(st=>st.unit==='s'),maxKg=isTimedStat?bestOf(selectedSets.map(st=>st.reps),'max'):bestOf(selectedSets.map(st=>st.kg),'max'),maxE1rm=isTimedStat?null:bestOf(selectedSets.map(s=>s.e1rm),'max');
- let gymChart=selected?selected.sessions.map(ss=>({date:ss.date,y:Math.max(0,...ss.sets.map(st=>isTimedStat?st.reps:(st.e1rm||0)))})).filter(x=>x.y>0).sort((a,b)=>a.date.localeCompare(b.date)):[];
+ let selectedSets=selected?.sets||[],isTimedStat=selectedSets.some(st=>st.unit==='s'),hasWeightedStats=selectedSets.some(st=>st.kg>0),maxKg=isTimedStat?bestOf(selectedSets.map(st=>st.reps),'max'):hasWeightedStats?bestOf(selectedSets.map(st=>st.kg),'max'):bestOf(selectedSets.map(st=>st.reps),'max'),maxE1rm=isTimedStat?null:bestOf(selectedSets.map(s=>s.e1rm),'max');
+ let gymChart=selected?selected.sessions.map(ss=>({date:ss.date,y:Math.max(0,...ss.sets.map(st=>isTimedStat?st.reps:hasWeightedStats?(st.e1rm||st.kg||0):(st.reps||0)))})).filter(x=>x.y>0).sort((a,b)=>a.date.localeCompare(b.date)):[];
  let runners=c.run.filter(w=>nz(w.cardio?.distance)>0&&parseTime(w.cardio?.duration)>0).sort((a,b)=>a.date.localeCompare(b.date));let paceData=runners.map(w=>({date:w.date,y:parseTime(w.cardio.duration)/nz(w.cardio.distance)/60}));
  let zones={Z1:0,Z2:0,Z3:0,Z4:0,Z5:0,Z6:0};c.run.forEach(w=>Object.keys(zones).forEach(z=>zones[z]+=nz(w.cardio?.zoneMins?.[z])));
  let zoneTotal=Object.values(zones).reduce((a,b)=>a+b,0);let tests=testRecords();let bests={run2k:bestOf(tests.map(t=>t.run2k).concat(c.run.filter(w=>Math.abs(nz(w.cardio?.distance)-2)<.02).map(w=>parseTime(w.cardio?.duration))),'min'),pushups:bestOf(tests.map(t=>t.pushups),'max'),plank:bestOf(tests.map(t=>t.plank),'max'),agility:bestOf(tests.map(t=>t.agility),'min'),swim50:bestOf(tests.map(t=>t.swim50),'min')};
  let ivals=c.run.flatMap(w=>(w.intervals||[]).map(s=>({...s,date:w.date,secs:parseTime(s.actualTime)}))).filter(x=>!intervalTimed(x)&&x.distance>0&&x.secs>0);let ivalGroups={};ivals.forEach(s=>{let k=s.distance; if(!ivalGroups[k]||s.secs<ivalGroups[k].secs)ivalGroups[k]=s});
- let topExercise=isTimedStat?[...selectedSets].sort((a,b)=>b.reps-a.reps)[0]||null:([ ...selectedSets].filter(s=>s.e1rm!=null).sort((a,b)=>b.e1rm-a.e1rm)[0]||[...selectedSets].filter(s=>s.kg>0).sort((a,b)=>b.kg-a.kg)[0]||null);
+ let topExercise=isTimedStat||!hasWeightedStats?[...selectedSets].filter(s=>s.reps>0).sort((a,b)=>b.reps-a.reps)[0]||null:([ ...selectedSets].filter(s=>s.e1rm!=null).sort((a,b)=>b.e1rm-a.e1rm)[0]||[...selectedSets].filter(s=>s.kg>0).sort((a,b)=>b.kg-a.kg)[0]||null);
  let gymWithData=db.workouts.filter(w=>w.type==='gym'&&(w.exercises||[]).some(e=>(e.sets||[]).some(st=>num(st.actualReps)>0)));
  return `${drawHead('Estadísticas y récords','Se calculan únicamente con los datos reales que registres.')}
  <div class="kpis" style="margin-bottom:15px"><div class="card stat"><div class="k-label">Sesiones finalizadas</div><div class="k-value">${c.done.length}</div><div class="k-foot">En total</div></div><div class="card stat"><div class="k-label">Carrera</div><div class="k-value">${fmtN(c.km,1)} <span style="font-size:15px">km</span></div><div class="k-foot">${c.run.length} entrenamientos</div></div><div class="card stat"><div class="k-label">Natación</div><div class="k-value">${fmtN(c.meters,0)} <span style="font-size:15px">m</span></div><div class="k-foot">${c.swim.length} entrenamientos</div></div><div class="card stat"><div class="k-label">Volumen fuerza</div><div class="k-value">${fmtN(c.volume,0)} <span style="font-size:15px">kg</span></div><div class="k-foot">${gymWithData.length} sesiones con series reales</div></div></div>
- <div class="two"><div class="card"><div class="sectionhead"><div><h2>Progresión por ejercicio</h2><div class="sub">Incluye tus series reales guardadas, aunque el gimnasio siga pendiente. 1RM estimado con Epley (solo cargas en kg y hasta 12 repeticiones).</div></div></div><label>Ejercicio</label><select id="statExercise">${keys.length?keys.map(k=>`<option value="${esc(rec[k].name)}" ${k===key?'selected':''}>${esc(rec[k].name)}</option>`).join(''):`<option value="">Todavía no hay series</option>`}</select><div class="grid2" style="margin-top:15px"><div class="record"><div class="meta">${isTimedStat?'Mayor duración en una serie':'Mayor peso en una serie'}</div><div class="value">${maxKg===null?'—':isTimedStat?fmtN(maxKg,0)+' s':fmtN(maxKg)+' kg'}</div></div><div class="record"><div class="meta">${isTimedStat?'Tipo de registro':'Mejor 1RM estimado'}</div><div class="value">${isTimedStat?'Tiempo':maxE1rm===null?'—':fmtN(maxE1rm)+' kg'}</div></div></div>${lineChart(gymChart,isTimedStat?'segundos':'kg')}
- ${topExercise?`<div class="inline-note">${isTimedStat?'Mejor tiempo registrado: '+fmtN(topExercise.reps,0)+' segundos':(topExercise.e1rm!=null?'Mejor serie por 1RM estimado':'Serie con mayor carga')+': '+fmtN(topExercise.kg,1)+' kg × '+topExercise.reps+' rep.'} · ${fmtDate(topExercise.date)}${topExercise.finished?'':' · sesión aún en curso'}</div>`:''}
- <h3 style="margin-top:15px">Series reales guardadas</h3>${selectedSets.length?`<div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Serie</th><th>${isTimedStat?'Sin peso':'Peso real'}</th><th>${isTimedStat?'Tiempo (s)':'Rep. reales'}</th><th>${isTimedStat?'—':'RIR'}</th><th>Estado</th></tr></thead><tbody>${[...selectedSets].sort((a,b)=>b.date.localeCompare(a.date)||a.seriesIndex-b.seriesIndex).slice(0,30).map(st=>`<tr><td>${fmtDate(st.date)}</td><td>${st.seriesIndex}</td><td>${isTimedStat?'—':st.kg>0?fmtN(st.kg,1)+' kg':'—'}</td><td>${fmtN(st.reps,0)}${isTimedStat?' s':''}</td><td>${isTimedStat?'—':st.rir??'—'}</td><td>${st.finished?'Finalizada':'En curso'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="help">Guarda al menos una serie en «Real kg» y «Real reps» para ver las marcas.</p>'}</div>
+ <div class="two"><div class="card"><div class="sectionhead"><div><h2>Progresión por ejercicio</h2><div class="sub">Incluye tus series reales guardadas, aunque el gimnasio siga pendiente. 1RM estimado con Epley (solo cargas en kg y hasta 12 repeticiones).</div></div></div><label>Ejercicio</label><select id="statExercise">${keys.length?keys.map(k=>`<option value="${esc(rec[k].name)}" ${k===key?'selected':''}>${esc(rec[k].name)}</option>`).join(''):`<option value="">Todavía no hay series</option>`}</select><div class="grid2" style="margin-top:15px"><div class="record"><div class="meta">${isTimedStat?'Mayor duración en una serie':hasWeightedStats?'Mayor peso en una serie':'Mayor número de repeticiones'}</div><div class="value">${maxKg===null?'—':isTimedStat?fmtN(maxKg,0)+' s':hasWeightedStats?fmtN(maxKg)+' kg':fmtN(maxKg,0)+' rep.'}</div></div><div class="record"><div class="meta">${isTimedStat?'Tipo de registro':'Mejor 1RM estimado'}</div><div class="value">${isTimedStat?'Tiempo':maxE1rm===null?'—':fmtN(maxE1rm)+' kg'}</div></div></div>${lineChart(gymChart,isTimedStat?'segundos':hasWeightedStats?'kg':'repeticiones')}
+ ${topExercise?`<div class="inline-note">${isTimedStat?'Mejor tiempo registrado: '+fmtN(topExercise.reps,0)+' segundos':!hasWeightedStats?'Mejor marca: '+fmtN(topExercise.reps,0)+' repeticiones':(topExercise.e1rm!=null?'Mejor serie por 1RM estimado':'Serie con mayor carga')+': '+fmtN(topExercise.kg,1)+' kg'+(topExercise.reps>0?' × '+topExercise.reps+' rep.':'')} · ${fmtDate(topExercise.date)}${topExercise.finished?'':' · sesión aún en curso'}</div>`:''}
+ <h3 style="margin-top:15px">Series reales guardadas</h3>${selectedSets.length?`<div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Serie</th><th>${isTimedStat?'Sin peso':'Peso real'}</th><th>${isTimedStat?'Tiempo (s)':'Rep. reales'}</th><th>${isTimedStat?'—':'RIR'}</th><th>Estado</th></tr></thead><tbody>${[...selectedSets].sort((a,b)=>b.date.localeCompare(a.date)||a.seriesIndex-b.seriesIndex).slice(0,30).map(st=>`<tr><td>${fmtDate(st.date)}</td><td>${st.seriesIndex}</td><td>${isTimedStat?'—':st.kg>0?fmtN(st.kg,1)+' kg':'—'}</td><td>${st.reps>0?fmtN(st.reps,0):'—'}${isTimedStat?' s':''}</td><td>${isTimedStat?'—':st.rir??'—'}</td><td>${st.finished?'Finalizada':'En curso'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="help">Guarda al menos una serie en «Real kg» y «Real reps» para ver las marcas.</p>'}</div>
  <div class="card"><h2>Progreso de carrera</h2><p class="help">Ritmo medio (min/km) en los entrenamientos registrados. Un valor inferior significa mayor velocidad, aunque cada tipo de sesión puede ser distinto.</p>${lineChart(paceData,'min/km')}
  <h3>Tiempo en zonas</h3>${zoneTotal?Object.entries(zones).map(([z,v])=>`<div class="barline"><div class="label">${z}</div><div class="track"><i style="width:${v/zoneTotal*100}%"></i></div><div class="amount">${fmtN(v,0)} min</div></div>`).join(''):`<div class="emptystate">Introduce los minutos de Z1 a Z6 en tus sesiones de carrera para ver la distribución.</div>`}</div></div>
  <div class="two" style="margin-top:15px"><div class="card"><h2>Récords en pruebas físicas</h2><div class="record-grid" style="margin-top:12px"><div class="record"><div class="subject">2 km</div><div class="value">${bests.run2k?timeFmt(bests.run2k):'—'}</div><small>Menor tiempo</small></div><div class="record"><div class="subject">Flexiones</div><div class="value">${bests.pushups??'—'}</div><small>Máximo repeticiones</small></div><div class="record"><div class="subject">Plancha</div><div class="value">${bests.plank?timeFmt(bests.plank):'—'}</div><small>Mayor duración</small></div><div class="record"><div class="subject">Agilidad</div><div class="value">${bests.agility!=null?fmtN(bests.agility,1)+' s':'—'}</div><small>Menor tiempo</small></div><div class="record"><div class="subject">50 m natación</div><div class="value">${bests.swim50?timeFmt(bests.swim50):'—'}</div><small>Menor tiempo</small></div></div></div>
@@ -1323,8 +1367,8 @@ function exportReportPdf(scope){
  const inProgress=workouts.filter(w=>!reportWorkoutState(w).complete&&reportWorkoutState(w).label==='EN CURSO');
  const pending=workouts.filter(w=>reportWorkoutState(w).label==='PENDIENTE');
  const cancelled=workouts.filter(w=>w.sessionOutcome==='cancelled'),replaced=workouts.filter(w=>w.sessionOutcome==='replaced');
- const actualSets=allGym.flatMap(w=>(w.exercises||[]).flatMap(ex=>(ex.sets||[]).map((st,i)=>({date:w.date,name:ex.name,series:i+1,kg:isTimedGymExercise(ex)?null:num(st.actualKg),reps:num(st.actualReps),rir:isTimedGymExercise(ex)?null:num(st.rir),unit:gymUnit(ex)})).filter(st=>st.reps>0)));
- const withWeight=actualSets.filter(st=>st.kg>0),volume=withWeight.reduce((a,st)=>a+st.kg*st.reps,0);
+ const actualSets=allGym.flatMap(w=>(w.exercises||[]).flatMap(ex=>(ex.sets||[]).map((st,i)=>({date:w.date,name:ex.name,series:i+1,kg:isTimedGymExercise(ex)?null:num(st.actualKg),reps:(gymFields(ex).reps||gymFields(ex).seconds)?num(st.actualReps):null,rir:gymFields(ex).rir?num(st.rir):null,unit:gymUnit(ex),withKg:gymFields(ex).kg,withReps:gymFields(ex).reps})).filter(st=>st.reps>0||(st.withKg&&!st.withReps&&st.kg>0))));
+ const withWeight=actualSets.filter(st=>st.kg>0),volume=withWeight.reduce((a,st)=>a+st.kg*(st.reps>0?st.reps:0),0);
  const totalKm=run.reduce((a,w)=>a+(num(w.cardio?.distance)||0),0),swimM=swim.reduce((a,w)=>a+swimMeters(w),0);
  const walkKm=walks.reduce((a,w)=>a+(num(w.cardio?.distance)||0),0);
  const daily=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);
@@ -1367,17 +1411,17 @@ function exportReportPdf(scope){
   if(num(w.muscleDiscomfort)!==null||w.painArea)items.push({kind:'item',text:'Molestia: '+(num(w.muscleDiscomfort)??'—')+'/10 | Zona: '+(w.painArea||'—')+' | Momento: '+(w.painMoment||'—')+' | Día siguiente: '+(w.painNextDay||'—')});
   if(w.type==='gym'){
    const x=reportGymState(w);
-   items.push({kind:'item',text:x.done+'/'+x.total+' ejercicios marcados  |  '+x.realSets+' series con repeticiones  |  '+x.weightedSets+' series con peso real'});
+   items.push({kind:'item',text:x.done+'/'+x.total+' ejercicios marcados  |  '+x.realSets+' series reales anotadas  |  '+x.weightedSets+' series con kg y repeticiones'});
    (w.exercises||[]).forEach(ex=>{
-    const values=(ex.sets||[]).map((st,i)=>({n:i+1,kg:isTimedGymExercise(ex)?null:num(st.actualKg),reps:num(st.actualReps),rir:isTimedGymExercise(ex)?null:num(st.rir)})).filter(v=>v.reps>0);
+    const f=gymFields(ex),values=(ex.sets||[]).map((st,i)=>({n:i+1,kg:f.kg?num(st.actualKg):null,reps:f.reps||f.seconds?num(st.actualReps):null,rir:f.rir?num(st.rir):null})).filter(v=>(f.reps||f.seconds)?v.reps>0:f.kg&&v.kg>0);
     const state=gymExerciseDone(ex)?'HECHO':values.length?'EN CURSO':'PENDIENTE';
     items.push({kind:'exercise',strong:true,text:(ex.name||'Ejercicio')+'  |  '+state+'  |  '+values.length+'/'+(ex.sets||[]).length+' series registradas'});
     if(values.length){
-     let groups=[];for(let i=0;i<values.length;i+=3){groups.push(values.slice(i,i+3).map(v=>'S'+v.n+': '+(v.kg!==null?v.kg+' kg x ':'')+v.reps+' '+(isTimedGymExercise(ex)?'s':'rep.')+(v.rir!==null?', RIR '+v.rir:'')).join('    |    '));}
+     let groups=[];for(let i=0;i<values.length;i+=3){groups.push(values.slice(i,i+3).map(v=>'S'+v.n+': '+(v.kg!==null?v.kg+' kg'+(v.reps>0?' × ':''):'')+(v.reps>0?v.reps+' '+(f.seconds?'s':'rep.'):'')+(v.rir!==null?', RIR '+v.rir:'')).join('    |    '));}
      groups.forEach(text=>items.push({kind:'set',text}));
     }else if(gymExerciseDone(ex))items.push({kind:'item',text:'Marcado como hecho; no se anotaron pesos ni repeticiones reales.'});
    });
-   if(x.done>0&&x.weightedSets===0&&(w.exercises||[]).some(ex=>!isTimedGymExercise(ex)))items.push({kind:'warn',text:'No hay series de fuerza con kilos y repeticiones reales. Los ejercicios de tiempo (plancha) se registran solo en segundos.'});
+   if(x.done>0&&x.weightedSets===0&&(w.exercises||[]).some(ex=>gymFields(ex).kg&&gymFields(ex).reps))items.push({kind:'item',text:'Sin series de fuerza con peso y repeticiones reales. Los ejercicios sin carga se muestran como repeticiones o segundos y no suman volumen en kg.'});
   }else{
    const dist=['run','walk'].includes(w.type)&&num(c.distance)!==null?fmtN(c.distance,2)+' km':w.type==='swim'&&swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'';
    const evRun=w.type==='run'?durationEvidence(w):null;
@@ -1407,7 +1451,7 @@ function exportReportPdf(scope){
   items.push({kind:'warn',text:'No hay series con kilos y repeticiones reales en este período. Las casillas de ejercicio HECHO no son suficientes para calcular marcas; los kilos previstos no se usan.'});
  }else{
   const by={};withWeight.forEach(st=>{let k=String(st.name||'Ejercicio').toLocaleLowerCase('es');if(!by[k]||st.kg>by[k].kg||(st.kg===by[k].kg&&st.reps>by[k].reps))by[k]=st;});
-  Object.values(by).sort((a,b)=>b.kg-a.kg).forEach(st=>items.push({kind:'exercise',strong:true,text:st.name+'  |  '+fmtN(st.kg,1)+' kg x '+fmtN(st.reps,0)+' rep.  |  '+fmtDate(st.date)}));
+  Object.values(by).sort((a,b)=>b.kg-a.kg).forEach(st=>items.push({kind:'exercise',strong:true,text:st.name+'  |  '+fmtN(st.kg,1)+' kg'+(st.reps>0?' x '+fmtN(st.reps,0)+' rep.':' (peso sin repeticiones)')+'  |  '+fmtDate(st.date)}));
  }
  const timedSets=actualSets.filter(st=>st.unit==='s');
  if(timedSets.length){
@@ -1450,33 +1494,36 @@ function field(label,path,value='',type='text',extra=''){
 function area(label,path,value='',rows=2){return `<div class="formfield"><label>${esc(label)}</label><textarea rows="${rows}" data-path="${esc(path)}">${esc(value??'')}</textarea></div>`;}
 function selectField(label,path,value,opts){return `<div class="formfield"><label>${esc(label)}</label><select data-path="${esc(path)}">${opts.map(([v,n])=>`<option value="${esc(v)}" ${String(v)===String(value)?'selected':''}>${esc(n)}</option>`).join('')}</select></div>`;}
 function renderGym(){
- let exercises=draft.exercises||[];
- let b=exercises.map((ex,i)=>{
-  let exDone=gymExerciseDone(ex),setCount=recordedGymSeries(ex),timed=isTimedGymExercise(ex);
-  let prev=lastGymActual(ex.name,draft.date,draft.id);
-  return `<div class="exercise ${exDone?'exercise-completed':''}"><div class="exercisehead"><div><b>Ejercicio ${i+1}</b><div class="meta">${setCount}/${(ex.sets||[]).length} series anotadas</div></div><div class="row"><label class="exercise-done"><input type="checkbox" data-path="exercises.${i}.completed" ${exDone?'checked':''}> ${exDone?'✓ Hecho':'Marcar hecho'}</label><button class="small soft" data-action="copy-gym-ex" data-i="${i}" type="button">Copiar plan → real</button><button class="small danger" data-action="remove-exercise" data-i="${i}" type="button">Eliminar</button></div></div>
-  <div class="grid3" style="margin-bottom:11px">${gymNamePicker(ex,i)}${timed?'<div class="formfield"><label>Unidad</label><div class="inline-note">Segundos · sin peso</div></div>':selectField('Unidad de esfuerzo','exercises.'+i+'.unit',ex.unit||'reps',[['reps','Repeticiones'],['s','Segundos']])}${field('Descanso entre series (s)','exercises.'+i+'.restSec',ex.restSec,'number','min="0" step="1"')}</div>
-  <div class="last-gym-load">${prev?`Última serie REAL anterior: <b>${fmtDate(prev.date)} · ${timed?fmtN(prev.reps,0)+' s':fmtN(prev.kg,1)+' kg × '+fmtN(prev.reps,0)+' rep.'}</b><button type="button" class="small" data-action="use-last-gym" data-i="${i}">${timed?'Usar como objetivo (s)':'Usar último peso como objetivo'}</button>`:'No hay una carga real anterior registrada para este ejercicio. Al guardar «Real kg» y «Real reps» quedará disponible para las próximas sesiones.'}</div>
-  ${timed?`<div class="help">Solo registra el tiempo aguantado en cada serie, en segundos (por ejemplo, 40, 45 o 52). No hay peso ni RIR.</div>
-  <div class="table-scroll"><div class="sets sets-timed" style="min-width:300px"><div class="sethead"><div class="columnname">Serie</div><div class="columnname">Objetivo (s)</div><div class="columnname">Real (s)</div><div></div></div>
-  ${(ex.sets||[]).map((st,j)=>`<div class="setrow"><div class="setnumber">${j+1}</div>
-  <input aria-label="Segundos objetivo serie ${j+1}" type="number" min="0" step="1" data-path="exercises.${i}.sets.${j}.plannedReps" value="${esc(st.plannedReps??'')}" placeholder="—">
-  <input aria-label="Segundos reales serie ${j+1}" type="number" min="0" step="1" data-path="exercises.${i}.sets.${j}.actualReps" value="${esc(st.actualReps??'')}" placeholder="—">
-  <button class="small icononly danger" aria-label="Eliminar serie ${j+1}" data-action="remove-set" data-i="${i}" data-j="${j}" type="button">×</button></div>`).join('')}</div></div>`:`  <div class="table-scroll"><div class="sets" style="min-width:540px"><div class="sethead"><div class="columnname">Serie</div><div class="columnname">Plan kg</div><div class="columnname">Plan ${ex.unit==='s'?'s':'reps'}</div><div class="columnname">Real kg</div><div class="columnname">Real ${ex.unit==='s'?'s':'reps'}</div><div class="columnname">RIR</div><div></div></div>
-  ${(ex.sets||[]).map((st,j)=>`<div class="setrow"><div class="setnumber">${j+1}</div>
-  <input aria-label="Peso previsto serie ${j+1}" type="number" min="0" step="0.5" data-path="exercises.${i}.sets.${j}.plannedKg" value="${esc(st.plannedKg??'')}" placeholder="—">
-  <input aria-label="Repeticiones previstas serie ${j+1}" type="number" min="0" step="1" data-path="exercises.${i}.sets.${j}.plannedReps" value="${esc(st.plannedReps??'')}" placeholder="—">
-  <input aria-label="Peso real serie ${j+1}" type="number" min="0" step="0.5" data-path="exercises.${i}.sets.${j}.actualKg" value="${esc(st.actualKg??'')}" placeholder="—">
-  <input aria-label="Repeticiones reales serie ${j+1}" type="number" min="0" step="1" data-path="exercises.${i}.sets.${j}.actualReps" value="${esc(st.actualReps??'')}" placeholder="—">
-  <input aria-label="RIR serie ${j+1}" type="number" min="0" max="10" step="1" data-path="exercises.${i}.sets.${j}.rir" value="${esc(st.rir??'')}" placeholder="—">
-  <button class="small icononly danger" aria-label="Eliminar serie ${j+1}" data-action="remove-set" data-i="${i}" data-j="${j}" type="button">×</button></div>`).join('')}</div></div>`}
-  <div class="row space" style="margin-top:12px"><button type="button" class="soft small" data-action="add-set" data-i="${i}">＋ Añadir serie</button><span class="meta">${timed?'Para plancha, solo segundos realizados por serie':'RIR = repeticiones que te quedaban en reserva'}</span></div>
-  ${area('Notas de este ejercicio','exercises.'+i+'.notes',ex.notes,2)}
-  </div>`;}).join('');
- const pg=gymProgress(draft);
- return `<div class="inline-note"><b>Gimnasio · ${pg.done}/${pg.total} ejercicios hechos.</b> Marca ✓ en cada ejercicio al terminarlo, aunque no apuntes las cargas. También puedes anotar tus pesos, repeticiones y RIR. Guarda el progreso cuando quieras; la sesión sigue pendiente hasta completarla.</div><div class="progress" style="margin:12px 0 16px"><i style="width:${pg.total?Math.round(pg.done/pg.total*100):0}%"></i></div>
- ${b}
- <div class="row" style="margin-top:12px"><button class="soft" data-action="add-exercise" type="button">＋ Añadir ejercicio</button><button data-action="copy-gym-all" type="button">Copiar toda la planificación a resultados</button></div>`;
+ const exercises=draft.exercises||[];
+ const names=[['fuerza','Peso + repeticiones + RIR'],['fuerzaSimple','Peso + repeticiones'],['repeticiones','Solo repeticiones (pogos, saltos...)'],['repeticionesRir','Repeticiones + RIR'],['tiempo','Solo segundos (planchas...)'],['peso','Solo peso (kg)'],['personalizado','Personalizado']];
+ const b=exercises.map((ex,i)=>{
+  const f=gymFields(ex),done=gymExerciseDone(ex),count=recordedGymSeries(ex),prev=lastGymActual(ex.name,draft.date,draft.id);
+  const selectedPreset=gymPresetCode(f);
+  const fieldOpts=[['kg','Peso (kg)'],['reps','Repeticiones'],['rir','RIR (opcional)'],['seconds','Segundos']];
+  let columns=[['Serie',null]];
+  if(f.kg)columns.push(['Plan kg','plannedKg'],['Real kg','actualKg']);
+  if(f.reps)columns.push(['Plan rep.','plannedReps'],['Real rep.','actualReps']);
+  if(f.seconds)columns.push(['Objetivo (s)','plannedReps'],['Real (s)','actualReps']);
+  if(f.rir)columns.push(['RIR opcional','rir']);
+  const minWidth=90+Math.max(1,columns.length-1)*110;
+  const grid=`36px repeat(${columns.length-1},minmax(102px,1fr)) 37px`;
+  const profileHtml=`<div class="gym-profile"><label for="gymProfile${i}">Qué quieres registrar en este ejercicio</label><select id="gymProfile${i}" data-gym-profile="${i}">${names.map(([code,label])=>`<option value="${code}" ${code===selectedPreset?'selected':''}>${esc(label)}</option>`).join('')}</select>
+  <details class="gym-field-details" ${selectedPreset==='personalizado'?'open':''}><summary>Personalizar campos individuales</summary><div class="gym-field-choices">${fieldOpts.map(([field,label])=>`<label><input type="checkbox" data-gym-field="${field}" data-gym-i="${i}" ${f[field]?'checked':''}> ${label}</label>`).join('')}</div><small>Elige al menos peso, repeticiones o segundos. Los segundos se registran sin kg ni RIR. Puedes dejar cualquier resultado vacío y guardar las demás series.</small></details></div>`;
+  const previous = prev?gymSetFormat({name:ex.name,gymFields:prev.fields}, {actualKg:prev.kg,actualReps:prev.reps}):'—';
+  return `<div class="exercise ${done?'exercise-completed':''}"><div class="exercisehead"><div><b>Ejercicio ${i+1} · ${esc(ex.name||'Sin nombre')}</b><div class="meta">${count}/${(ex.sets||[]).length} series reales anotadas</div></div><div class="row"><label class="exercise-done"><input type="checkbox" data-path="exercises.${i}.completed" ${done?'checked':''}> ${done?'✓ Hecho':'Marcar hecho'}</label><button class="small soft" data-action="copy-gym-ex" data-i="${i}" type="button">Copiar plan → real</button><button class="small danger" data-action="remove-exercise" data-i="${i}" type="button">Eliminar</button></div></div>
+  <div class="grid3" style="margin-bottom:11px">${gymNamePicker(ex,i)}${field('Descanso entre series (s)',`exercises.${i}.restSec`,ex.restSec,'number','min="0" step="1"')}</div>
+  ${profileHtml}
+  <div class="last-gym-load">${prev?`Última marca REAL anterior: <b>${fmtDate(prev.date)} · ${esc(previous)}</b> <button type="button" class="small" data-action="use-last-gym" data-i="${i}">Usar última marca como objetivo</button>`:'Aún no hay una marca real anterior para este ejercicio.'}</div>
+  <div class="table-scroll"><div class="sets gym-flex-sets" style="grid-template-columns:${grid};min-width:${minWidth}px">
+   <div class="sethead" style="display:contents">${columns.map(([label])=>`<div class="columnname">${esc(label)}</div>`).join('')}<div class="columnname"></div></div>
+   ${(ex.sets||[]).map((st,j)=>`<div class="setrow" style="display:contents"><div class="setnumber">${j+1}</div>${columns.slice(1).map(([label,key])=>`<input aria-label="${esc(label)} serie ${j+1}" type="number" min="0" ${key==='rir'?'max="10" step="1"':key.endsWith('Kg')?'step="0.5"':'step="1"'} data-path="exercises.${i}.sets.${j}.${key}" value="${esc(st[key]??'')}" placeholder="—">`).join('')}<button class="small icononly danger" aria-label="Eliminar serie ${j+1}" data-action="remove-set" data-i="${i}" data-j="${j}" type="button">×</button></div>`).join('')}
+  </div></div>
+  <div class="row space" style="margin-top:12px"><button type="button" class="soft small" data-action="add-set" data-i="${i}">＋ Añadir serie</button><span class="meta">El RIR es opcional. Se guardan las series registradas aunque las demás estén vacías.</span></div>
+  ${area('Notas de este ejercicio',`exercises.${i}.notes`,ex.notes,2)}</div>`;
+ }).join('');
+ const progress=gymProgress(draft);
+ return `<div class="inline-note"><b>Gimnasio · ${progress.done}/${progress.total} ejercicios hechos.</b> Elige el tipo de registro para cada ejercicio: los pogos y saltos no necesitan peso. Puedes añadir ejercicios propios y se conservarán en el catálogo al guardar. Una serie real ya se registra aunque las demás estén vacías. El RIR es opcional.</div><div class="progress" style="margin:12px 0 16px"><i style="width:${progress.total?Math.round(progress.done/progress.total*100):0}%"></i></div>
+ ${b}<div class="row" style="margin-top:12px"><button class="soft" data-action="add-exercise" type="button">＋ Añadir ejercicio personalizado o del catálogo</button><button data-action="copy-gym-all" type="button">Copiar toda la planificación a resultados</button></div>`;
 }
 function renderRun(){const c=draft.cardio||{},intervals=draft.intervals||[];
  const secs=parseTime(c.duration),kms=num(c.distance),pace=(kms>0&&secs>0&&!durationEvidence(draft).underreported)?formatPaceKm(secs/kms):null;
@@ -1628,6 +1675,7 @@ function saveWorkout(completed){
  if(draft.sessionOutcome)draft.done=false;
  if(draft.done){draft.completedAt=draft.completedAt||new Date().toISOString();if(!draft.polarSourceId)draft.doneSource='manual';}
  else {draft.completedAt=null;if(!draft.polarSourceId)draft.doneSource=null;}
+ if(draft.type==='gym'){for(const ex of draft.exercises||[]){ex.gymFields=gymFields(ex);ex.unit=ex.gymFields.seconds?'s':'reps';}gymSaveProfilesToCatalog(draft);}
  const i=db.workouts.findIndex(x=>x.id===draft.id);if(i>=0)db.workouts[i]=clone(draft);else db.workouts.push(clone(draft));
  if(!persist())return;const wasDone=draft.done,wasChanged=!!draft.sessionOutcome;closeModal();render();toast(wasDone?'✓ Entrenamiento realizado y guardado.':wasChanged?'Cambio de planificación guardado.':'Progreso guardado; la sesión sigue pendiente.');
 }
@@ -2231,8 +2279,8 @@ document.addEventListener('click',e=>{
  case 'remove-exercise':if(draft&&confirm('¿Quitar este ejercicio con todas sus series?')){draft.exercises.splice(i,1);renderWorkoutModal();}break;
  case 'add-set':if(!draft?.exercises?.[i])return;{let ex=draft.exercises[i],p=ex.sets[ex.sets.length-1]||{};ex.sets.push({plannedKg:p.plannedKg??null,plannedReps:p.plannedReps??null,actualKg:null,actualReps:null,rir:null});renderWorkoutModal();}break;
  case 'remove-set':if(draft?.exercises?.[i]?.sets?.length>1){draft.exercises[i].sets.splice(j,1);renderWorkoutModal()}else toast('Un ejercicio debe tener al menos una serie.',true);break;
- case 'copy-gym-ex':if(draft?.exercises?.[i]){const ex=draft.exercises[i];ex.sets.forEach(st=>{if(!isTimedGymExercise(ex))st.actualKg=st.plannedKg;st.actualReps=st.plannedReps});renderWorkoutModal();}break;
- case 'copy-gym-all':if(draft?.type==='gym'){draft.exercises.forEach(ex=>ex.sets.forEach(st=>{if(!isTimedGymExercise(ex))st.actualKg=st.plannedKg;st.actualReps=st.plannedReps}));renderWorkoutModal();}break;
+ case 'copy-gym-ex':if(draft?.exercises?.[i]){const ex=draft.exercises[i],f=gymFields(ex);ex.sets.forEach(st=>{if(f.kg)st.actualKg=st.plannedKg;if(f.reps||f.seconds)st.actualReps=st.plannedReps});renderWorkoutModal();}break;
+ case 'copy-gym-all':if(draft?.type==='gym'){draft.exercises.forEach(ex=>{const f=gymFields(ex);ex.sets.forEach(st=>{if(f.kg)st.actualKg=st.plannedKg;if(f.reps||f.seconds)st.actualReps=st.plannedReps;});});renderWorkoutModal();}break;
  case 'add-interval':if(draft){draft.intervals??=[];draft.intervals.push(makeRunInterval(runIntervalMode(draft)));renderWorkoutModal()}break;
  case 'run-mode-time':if(draft){if(draft.intervals?.some(x=>parseTime(x.actualTime)>0||num(x.actualDistance)>0)&&!confirm('Hay resultados reales. ¿Cambiar el tipo de series? No se borrarán, pero revisa los objetivos.'))break;draft.intervalMode='time';draft.intervals=(draft.intervals||[]).map(x=>({...x,mode:'time',distance:null,plannedTime:'6:00',plannedDurationSec:360,targetPaceFast:'5:25',targetPaceSlow:'5:40',restAuto:false}));renderWorkoutModal()}break;
  case 'run-mode-distance':if(draft){if(draft.intervals?.some(x=>parseTime(x.actualTime)>0||num(x.actualDistance)>0)&&!confirm('Hay resultados reales. ¿Cambiar a series por metros?'))break;draft.intervalMode='distance';draft.intervals=(draft.intervals||[]).map(x=>({...x,mode:'distance',distance:num(x.distance)||400,plannedTime:'',restAuto:true,restSec:recommendedRestSec(num(x.distance)||400)}));renderWorkoutModal()}break;
@@ -2386,12 +2434,14 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
   function extractSets(workout, exercise) {
     return (exercise.sets || []).flatMap((set, index) => {
       const reps = numberOf(set.actualReps);
-      if (reps === null || reps <= 0) return [];
+      const fields=gymFields(exercise);
       const timed = timedEx(exercise);
-      const kg = timed ? null : numberOf(set.actualKg);
+      const kg = fields.kg ? numberOf(set.actualKg) : null;
+      const actual = fields.reps||timed ? reps>0 : kg>0;
+      if(!actual)return [];
       return [{name: exercise.name, key: keyName(exercise.name), id: workout.id,
-        date: workout.date, index: index + 1, timed, kg, reps,
-        estimated1rm: !timed && kg > 0 && reps <= 12
+        date: workout.date, index: index + 1, timed, kg, reps:fields.reps||timed?reps:null,
+        estimated1rm: fields.kg && fields.reps && kg > 0 && reps>0 && reps <= 12
           ? kg * (1 + reps / 30) : null}];
     });
   }
@@ -2423,9 +2473,9 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
     const bestKg = maxOf(loaded.map(x => x.kg));
     const bestSeconds = maxOf(durations.map(x => x.reps));
     const bestE1rm = maxOf(loaded.filter(x => x.estimated1rm !== null).map(x => x.estimated1rm));
-    const bestNoWeightReps = maxOf(unloaded.map(x => x.reps));
+    const bestNoWeightReps = maxOf(unloaded.map(x => x.reps).filter(x=>x!==null));
     let bestAtMaxKg = null;
-    if (bestKg !== null) bestAtMaxKg = maxOf(loaded.filter(x => x.kg === bestKg).map(x => x.reps));
+    if (bestKg !== null) bestAtMaxKg = maxOf(loaded.filter(x => x.kg === bestKg).map(x => x.reps).filter(x=>x!==null));
     const sessions = [...new Set(rows.map(x => x.id))].length;
     return {timed, bestKg, bestAtMaxKg, bestSeconds, bestE1rm, bestNoWeightReps, sessions};
   }
@@ -2493,7 +2543,7 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
     const sameDay = sorted.filter(r => r.date === date);
     const best = exerciseSummary(sameDay);
     if (best.timed) return `${nfmt(best.bestSeconds,0)} s (${dateText(date)})`;
-    if (best.bestKg !== null) return `${nfmt(best.bestKg)} kg × ${nfmt(best.bestAtMaxKg,0)} rep. (${dateText(date)})`;
+    if (best.bestKg !== null) return `${nfmt(best.bestKg)} kg${best.bestAtMaxKg!==null?' × '+nfmt(best.bestAtMaxKg,0)+' rep.':''} (${dateText(date)})`;
     if (best.bestNoWeightReps !== null) return `${nfmt(best.bestNoWeightReps,0)} rep. (${dateText(date)})`;
     return 'Sin datos';
   }
@@ -2507,7 +2557,7 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
     ${groups.map(g=>{
       const s=exerciseSummary(g.rows);
       const best=s.timed?`${nfmt(s.bestSeconds,0)} s`:
-        s.bestKg!==null?`${nfmt(s.bestKg)} kg × ${nfmt(s.bestAtMaxKg,0)} rep.`:
+        s.bestKg!==null?`${nfmt(s.bestKg)} kg${s.bestAtMaxKg!==null?' × '+nfmt(s.bestAtMaxKg,0)+' rep.':''}`:
         `${nfmt(s.bestNoWeightReps||0,0)} rep. (sin carga)`;
       return `<tr><td><b>${html(g.name)}</b></td><td>${best}</td><td>${html(lastSummary(g.rows))}</td><td>${s.sessions}</td></tr>`;
     }).join('')}</tbody></table></div>`;
@@ -2534,8 +2584,8 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
     const entries = currentImprovements(draft);
     const actualCount = workoutSets(draft).length;
     const liveCount = entries.filter(e => !e.first).length;
-    if (!actualCount) return '<p class="help">Rellena las columnas REALES para comprobar si has mejorado. Marcar un ejercicio «Hecho» por sí solo no guarda kilos ni repeticiones.</p>';
-    return `<p class="help">${actualCount} series reales introducidas. ${liveCount} mejoras respecto a registros anteriores.</p>
+    if (!actualCount) return '<p class="help">Todavía no hay repeticiones o segundos reales en este borrador. Puedes guardar kilos y otros datos parcialmente, pero para comparar récords necesitas Real kg y Real reps en una misma serie (o solo Real s en planchas). No hace falta rellenar RIR ni las demás series.</p>';
+    return `<p class="help">${actualCount} serie(s) con repeticiones/segundos reales. ${liveCount} mejora(s) respecto a registros anteriores. No hace falta rellenar todas las series ni los RIR; pulsa «Guardar progreso» para conservarlas.</p>
       ${entries.length?entries.map(e=>`<div class="listrow"><span>${html(e.name)}</span><b style="color:${e.first?'#cdddea':'#8febcc'}">${e.first?'Registro inicial':'🏅 '+html(e.text)}</b></div>`).join(''):
       '<p class="help">Las series se guardarán, aunque todavía no superen tus marcas anteriores.</p>'}`;
   }
@@ -2553,7 +2603,7 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
   function sessionMetric(rows) {
     const summary = exerciseSummary(rows);
     if (summary.timed) return `${nfmt(summary.bestSeconds,0)} s`;
-    if (summary.bestKg !== null) return `${nfmt(summary.bestKg)} kg × ${nfmt(summary.bestAtMaxKg,0)} rep.`;
+    if (summary.bestKg !== null) return `${nfmt(summary.bestKg)} kg${summary.bestAtMaxKg!==null?' × '+nfmt(summary.bestAtMaxKg,0)+' rep.':''}`;
     if (summary.bestNoWeightReps !== null) return `${nfmt(summary.bestNoWeightReps,0)} rep. sin peso anotado`;
     return 'Sin registro';
   }
@@ -2574,9 +2624,9 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
     else if (now.bestKg !== null && old.bestKg === null)
       items.push('Primera marca con peso real');
     for (const load of [...new Set(current.filter(x=>x.kg>0).map(x=>x.kg))]) {
-      const currentReps = maxOf(current.filter(x=>x.kg===load).map(x=>x.reps));
-      const priorReps = maxOf(previous.filter(x=>x.kg===load).map(x=>x.reps));
-      if (priorReps !== null && currentReps > priorReps)
+      const currentReps = maxOf(current.filter(x=>x.kg===load).map(x=>x.reps).filter(x=>x!==null));
+      const priorReps = maxOf(previous.filter(x=>x.kg===load).map(x=>x.reps).filter(x=>x!==null));
+      if (priorReps !== null && currentReps!==null && currentReps > priorReps)
         items.push(`🏅 ${nfmt(load)} kg: ${nfmt(priorReps,0)} → ${nfmt(currentReps,0)} rep.`);
     }
     if (now.bestE1rm !== null && old.bestE1rm !== null && now.bestE1rm > old.bestE1rm + .001)
@@ -2616,6 +2666,7 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
       <h3 style="margin:0 0 6px">🏅 Progreso y récords de ${html(statExercise)}</h3>
       <p class="help">Comparación de tus sesiones reales, ordenadas por fecha. Una primera sesión es tu marca inicial, no una mejora. El 1RM es <b>estimado</b>, no un peso levantado.</p>
       ${tips}
+      ${records.some(r=>r.timed||!(r.kg>0))?lineChart(historyRows.map((r,i)=>({date:r.date,y:Math.max(...sessions[i].rows.map(x=>x.timed?x.reps:x.reps||0))})).filter(x=>x.y>0),records.some(r=>r.timed)?'segundos':'repeticiones'):''}
       <div class="table-scroll" style="margin-top:10px"><table class="real-sets-table" style="min-width:540px">
        <thead><tr><th>Fecha</th><th>Mejor serie real</th><th>1RM estimado</th><th>Resultado frente a anteriores</th></tr></thead>
        <tbody>${historyRows.slice().reverse().map(r=>`<tr><td>${html(dateText(r.date))}</td><td><b>${html(r.metric)}</b></td><td>${r.e1rm===null?'—':nfmt(r.e1rm)+' kg'}</td><td>${r.improvement.map(html).join(' · ')}</td></tr>`).join('')}</tbody>
@@ -2665,7 +2716,10 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
       const names = [...new Set(achievements.map(a=>a.name))];
       toast(`🏅 ${achievements.length} mejora(s) registrada(s): ${names.slice(0,3).join(', ')}${names.length>3?'…':''}`);
     } else if (!workoutSets(workout).length) {
-      toast('Sesión guardada, pero sin marcas: introduce peso y repeticiones REALES (o segundos) para registrar progresos.',true);
+      toast('Progreso guardado, pero sin nuevas marcas comparables: introduce Real kg y Real reps en al menos una serie (o Real s para planchas). RIR es opcional.',true);
+    } else {
+      const count = workoutSets(workout).length;
+      toast(`✓ ${count} serie(s) reales guardadas, incluso si faltan otras series o RIR. La progresión ya puede consultarse en Estadísticas.`);
     }
     return result;
   };
@@ -2675,5 +2729,173 @@ if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
   console.info('ENTRENA SUB9: control de récords de gimnasio v3.15 cargado.');
 })();
 </script>
+<!-- v3.17: diagnostico sin alterar las marcas guardadas -->
+<script>
+/* ENTRENA SUB9 v3.17 — Auditoría de registro real de gimnasio.
+ * Solo lee los entrenamientos del usuario: no crea marcas, no reinterpreta
+ * los objetivos como datos reales y no cambia la estructura de Supabase.
+ */
+(function () {
+  'use strict';
+  if (typeof db === 'undefined' || typeof renderStats !== 'function' ||
+      typeof renderPanel !== 'function' || typeof today !== 'function') return;
+
+  const clean = v => String(v ?? '').replace(/[&<>"']/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const norm = v => String(v ?? '').normalize('NFD')
+    .replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('es')
+    .replace(/\s+/g,' ').trim();
+  const valid = v => {
+    if (v === '' || v === null || v === undefined) return null;
+    const n = Number(String(v).replace(',','.'));
+    return Number.isFinite(n) ? n : null;
+  };
+  function gymDetails(w) {
+    const exs = w.exercises || [];
+    const result = {real:0,plannedOnly:0,realWithLoad:0,realNoLoad:0,
+      completed:0,anyReps:false,names:new Set(),byExercise:new Map()};
+    for (const ex of exs) {
+      let real = 0,planned = 0;
+      const fields = gymFields(ex);const timed = fields.seconds;
+      for (const st of ex.sets || []) {
+        const repetitions = valid(st.actualReps);
+        const kg = valid(st.actualKg);
+        if (gymSetRecorded(ex,st)) {
+          real++;result.real++;result.anyReps=true;
+          result.names.add(ex.name || 'Ejercicio sin nombre');
+          if (timed || fields.kg&&kg !== null || !fields.kg) result.realWithLoad++;
+          else result.realNoLoad++;
+        } else if (valid(st.plannedReps) !== null || valid(st.plannedKg) !== null) {
+          planned++;result.plannedOnly++;
+        }
+      }
+      const key=norm(ex.name);
+      if (key) result.byExercise.set(key,(result.byExercise.get(key)||0)+real);
+      if (ex.completed === true) result.completed++;
+    }
+    return result;
+  }
+  function dayGymAudit() {
+    const date=today();
+    const todayRows=(db.workouts||[]).filter(w=>w.date===date);
+    const gymToday=todayRows.filter(w=>w.type==='gym');
+    const gymRecent=(db.workouts||[]).filter(w=>w.type==='gym')
+      .sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const selectedName=norm(typeof statExercise!=='undefined'?statExercise:'');
+    const pending=typeof sync!=='undefined'?Object.keys(sync.queue||{}).length:0;
+    const conflicts=typeof sync!=='undefined'?Object.keys(sync.conflicts||{}).length:0;
+    const cloud=typeof sync!=='undefined'?(sync.user?'Conectada':'Solo local'):'Sin comprobar';
+    const syncWarning = conflicts>0
+      ? `<p class="inline-note" style="border-color:#b08343"><b>⚠ ${conflicts} conflicto(s) de Supabase.</b> Ve a Nube, exporta antes una copia JSON y revisa qué versión quieres conservar.</p>`
+      : pending>0
+      ? `<p class="inline-note"><b>◷ ${pending} cambio(s) pendientes de enviar.</b> Entra en Nube y comprueba la sincronización. No borres la caché.</p>`
+      : '';
+    const dayRows = gymToday.map(w=>{
+      const d=gymDetails(w);
+      const code=w.sessionOutcome==='replaced'?'Sustituida':w.sessionOutcome==='cancelled'?'Cancelada':w.done?'Hecha':'Pendiente / en curso';
+      const flag=w.sessionOutcome?`<span style="color:#ffd39e">${code}; no se usa como progreso de una sesión realizada</span>`
+        : d.real>0?`${d.real} serie(s) reales en ${d.names.size} ejercicio(s)`
+        : `<span style="color:#ffd39e">0 series reales: las columnas «Plan» no cuentan como marcas</span>`;
+      const matching=selectedName ? (d.byExercise.get(selectedName)||0) : 0;
+      const selection=selectedName && d.real>0
+        ? `<div class="meta">Ejercicio seleccionado (${clean(statExercise)}): <b>${matching} series reales</b>${matching===0?' — en esta sesión no tiene resultados reales guardados':''}.</div>` : '';
+      return `<div class="listrow"><div style="min-width:0;flex:1"><b>${clean(w.title||'Gimnasio')} · ${clean(code)}</b><div class="meta">${flag}</div>
+        ${selection}${d.realNoLoad?`<div class="meta">${d.realNoLoad} series con repeticiones pero sin kilos reales; pueden mostrarse como repeticiones sin peso.</div>`:''}</div>
+        <button type="button" class="small primary" data-action="edit-workout" data-id="${clean(w.id)}">Abrir sesión</button></div>`;
+    }).join('');
+    const gap = gymToday.length===0
+      ? `<p class="inline-note"><b>No hay ninguna sesión de gimnasio guardada con fecha ${clean(fmtDate(date))} en los datos cargados de este navegador.</b> Si has registrado hoy una sesión en otro dispositivo, revisa Nube → Sincronizar y sus conflictos. Si la registraste en otra fecha, corrígela abriendo ese entrenamiento.</p>`
+      : '';
+    const recent = gymRecent.filter(w=>w.date!==date).slice(0,5).map(w=>{
+      const d=gymDetails(w);
+      return `<div class="listrow"><span>${clean(fmtDate(w.date))} · ${clean(w.title||'Gimnasio')} <span class="meta">(${d.real} series reales)</span></span>
+        <button type="button" class="small" data-action="edit-workout" data-id="${clean(w.id)}">Revisar</button></div>`;
+    }).join('');
+    const alt = !gymToday.length && todayRows.length
+      ? `<p class="help">Hoy hay ${todayRows.length} actividad(es) de otro tipo: ${todayRows.map(x=>clean(x.title||x.type)).join('; ')}. Ninguna está identificada como gimnasio.</p>` : '';
+    return `<section class="card" id="gymAuditToday" style="margin:15px 0;border:1px solid #477f77">
+      <h2 style="margin-top:0">🔎 ¿Dónde está mi gimnasio de hoy?</h2>
+      <p class="help">Comprobación de los registros reales del ${clean(fmtDate(date))}, directamente en los entrenamientos cargados. No inventa datos ni convierte kilos previstos en levantados.</p>
+      <div class="row" style="gap:12px;flex-wrap:wrap;margin:9px 0 15px"><span class="chip">${gymToday.length} gimnasios hoy</span><span class="chip">Nube: ${clean(cloud)}</span><span class="chip">${pending} cambios pendientes</span><span class="chip">${conflicts} conflictos</span></div>
+      ${syncWarning}${gap}${alt}${dayRows}
+      ${!gymToday.length?`<button type="button" class="small primary" data-action="new-on-date" data-date="${clean(date)}" style="margin:9px 0">＋ Registrar gimnasio con fecha de hoy</button>`:''}
+      <details style="margin-top:13px" ${!gymToday.length?'open':''}><summary style="cursor:pointer">Consultar otros gimnasios registrados (${gymRecent.length})</summary>
+      ${recent||'<p class="help">No hay otras sesiones de gimnasio en el historial cargado.</p>'}</details>
+      <p class="help" style="margin-top:10px">Para registrar un progreso basta con completar una serie del tipo elegido: peso y repeticiones, solo repeticiones (pogos), solo segundos (planchas) o solo peso. El RIR y las demás series son opcionales. «Plan kg» y «Plan reps» son objetivos, no marcas reales.</p>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap"><button type="button" class="small soft" data-tab="nube">Revisar Nube</button><button type="button" class="small" data-tab="datos">Exportar copia JSON</button></div>
+    </section>`;
+  }
+  const oldRenderStats=renderStats;
+  renderStats=function(...args){
+    const html=oldRenderStats.apply(this,args);
+    const anchor='<h3 style="margin-top:15px">Series reales guardadas</h3>';
+    if (html.includes(anchor)) return html.replace(anchor,dayGymAudit()+anchor);
+    return html+dayGymAudit();
+  };
+  const oldRenderPanel=renderPanel;
+  renderPanel=function(...args){
+    const html=oldRenderPanel.apply(this,args);
+    // En el panel principal, poner la auditoría arriba para no tener que buscarla.
+    const pos='<div class="kpis" style="margin:15px 0">';
+    return html.includes(pos)?html.replace(pos,dayGymAudit()+pos):dayGymAudit()+html;
+  };
+  if(typeof render==='function'&&!modalMode)render();
+  console.info('ENTRENA SUB9 v3.17: revisión de registro diario de gimnasio activada.');
+})();
+</script>
+<!-- v3.19: campos de gimnasio personalizables sin modificar SQL -->
+<!-- v3.19 · selector dinámico del tipo de serie por ejercicio -->
+<style>
+.gym-profile{margin:8px 0 12px;padding:12px;border:1px solid #3a6470;border-radius:12px;background:#10293b}
+.gym-profile>label{display:block;color:#bce9dd;font-weight:750;font-size:13px;margin-bottom:8px}
+.gym-profile select{width:100%;margin-bottom:8px}
+.gym-field-details{font-size:12px;color:#c5d8e6;line-height:1.55}
+.gym-field-details summary{cursor:pointer;font-weight:650;margin:6px 0}
+.gym-field-choices{display:flex;gap:8px 14px;flex-wrap:wrap;margin:11px 0}
+.gym-field-choices label{display:inline-flex;align-items:center;gap:6px;padding:7px 9px;border-radius:7px;background:#1a3b4b;border:1px solid #41616c;cursor:pointer}
+.gym-field-choices input{width:16px;height:16px;accent-color:#69d7ab}
+.gym-flex-sets{display:grid!important;gap:7px!important;align-items:center!important;padding:8px 0!important}
+.gym-flex-sets>.setrow{display:contents!important}
+.gym-flex-sets>.sethead{display:contents!important}
+.gym-flex-sets input{min-width:0;width:100%;box-sizing:border-box}
+.gym-flex-sets .setnumber{align-self:center;text-align:center}
+.gym-flex-sets .columnname{font-size:11px;word-break:normal;overflow-wrap:anywhere}
+</style>
+<script>
+(function(){
+ 'use strict';
+ function profileChange(ex,next){
+  const f={kg:!!next.kg,reps:!!next.reps,rir:!!next.rir,seconds:!!next.seconds};
+  if(f.seconds){f.kg=false;f.reps=false;f.rir=false;}
+  if(!f.kg&&!f.reps&&!f.seconds){toast('Elige al menos peso, repeticiones o segundos.',true);return false;}
+  const before=gymFields(ex);const disabled=[];
+  for(const k of ['kg','reps','seconds'])if(before[k]&&!f[k])disabled.push(k);
+  const hasHidden=(ex.sets||[]).some(st=>disabled.some(k=>k==='kg'?num(st.actualKg)>0:num(st.actualReps)>0));
+  if(hasHidden&&!confirm('Hay resultados reales de campos que vas a ocultar. Se conservarán por si vuelves a activar el campo, pero dejarán de contar en las estadísticas con esta configuración. ¿Continuar?'))return false;
+  ex.gymFields=f;ex.unit=f.seconds?'s':'reps';
+  ex.customName=!!ex.customName;
+  renderWorkoutModal();return true;
+ }
+ document.addEventListener('change',function(evt){
+  const el=evt.target;if(!el||modalMode!=='workout'||draft?.type!=='gym')return;
+  if(el.matches('[data-gym-profile]')){
+   const i=Number(el.dataset.gymProfile);const ex=draft.exercises?.[i];if(!ex)return;
+   if(el.value==='personalizado'){
+    const details=el.closest('.gym-profile')?.querySelector('details');if(details)details.open=true;
+    return;
+   }
+   profileChange(ex,GYM_FIELD_PRESETS[el.value]||gymFields(ex));return;
+  }
+  if(el.matches('[data-gym-field]')){
+   const i=Number(el.dataset.gymI),ex=draft.exercises?.[i];if(!ex)return;
+   const next={...gymFields(ex),[el.dataset.gymField]:el.checked};
+   if(el.dataset.gymField==='seconds'&&el.checked){next.kg=false;next.reps=false;next.rir=false;}
+   if((el.dataset.gymField==='kg'||el.dataset.gymField==='reps')&&el.checked)next.seconds=false;
+   profileChange(ex,next);
+  }
+ });
+})();
+</script>
+
 </body>
 </html>
