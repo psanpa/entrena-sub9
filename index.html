@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.19 · Ejercicios configurables</title>
+<title>ENTRENA SUB9 v3.20 · Seguimiento integral y métricas para entrenador</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -77,6 +77,16 @@
 }
 .task-day-row .dayact .task-mini{overflow-wrap:anywhere}
 </style>
+<style>
+/* v3.20: los informes comparativos permanecen dentro del ancho del móvil. */
+.two > .card, .three > .card, .grid2 > .card, .grid3 > .card,
+#main .card { min-width: 0; max-width: 100%; }
+#main .table-scroll { width: 100%; max-width: 100%; overflow-x: auto; }
+@media (max-width:760px) {
+ #main .two, #main .three, #main .grid2, #main .grid3 { min-width:0; }
+ #main .two > *, #main .three > *, #main .grid2 > *, #main .grid3 > * { min-width:0; }
+}
+</style>
 </head>
 <body>
 <div class="app">
@@ -114,7 +124,7 @@ const nz=v=>num(v)??0;
 const fmtN=(v,n=1)=>Number(v||0).toLocaleString('es-ES',{maximumFractionDigits:n});
 const id=()=>globalThis.crypto?.randomUUID?.()??('id'+Date.now().toString(36)+Math.random().toString(36).slice(2));
 const clone=x=>JSON.parse(JSON.stringify(x));
-const parseTime=s=>{if(s===null||s===undefined||String(s).trim()==='')return null;let str=String(s).trim();if(/^\d+(?:[.,]\d+)?$/.test(str))return Number(str.replace(',','.'));let parts=str.split(':');if(!parts.every(x=>/^\d+$/.test(x))||parts.length<2||parts.length>3)return null;let total=0;for(let p of parts)total=total*60+Number(p);return total};
+const parseTime=s=>{if(s===null||s===undefined||String(s).trim()==='')return null;let str=String(s).trim();if(/^\d+(?:[.,]\d+)?$/.test(str))return Number(str.replace(',','.'));let parts=str.replace(',', '.').split(':');if(!parts.every((x,i)=>i===parts.length-1?/^\d+(?:\.\d+)?$/.test(x):/^\d+$/.test(x))||parts.length<2||parts.length>3)return null;let total=0;for(let p of parts)total=total*60+Number(p);return total};
 // Duración de sueño en horas decimales de Polar: 5,3 h = 05:18.
 function sleepClock(value){const h=num(value);if(h===null||h<0)return '—';const mins=Math.round(h*60);return String(Math.floor(mins/60)).padStart(2,'0')+':'+String(mins%60).padStart(2,'0');}
 const timeFmt=(s,hrs=false)=>{if(s===null||s===undefined||!Number.isFinite(Number(s)))return '—';let n=Math.round(Number(s));if(hrs&&n>=3600){return `${Math.floor(n/3600)}:${String(Math.floor(n%3600/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`}return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`};
@@ -294,14 +304,14 @@ function repairLegacyGymPlans(){let repaired=0;
 
 function newWorkout(date,type='gym',mesoId=null){
  const defaults={gym:'Gimnasio · Fuerza',run:'Carrera',swim:'Natación',walk:'Caminata · paseo',padel:'Pádel · partido',test:'Pruebas físicas',other:'Movilidad / Descanso'};
- const w={id:id(),date,type,mesoId:mesoId||mesoByDate(date)?.id||null,title:defaults[type],done:false,note:'',startClock:'',endClock:'',sessionDurationMin:null,sessionDurationSource:null,effort:null,wellbeing:'Óptimo',exercises:[],cardio:{distance:null,duration:'',plannedDistance:null,plannedPace:'',avgHr:null,maxHr:null,calories:null,zoneMins:{Z1:null,Z2:null,Z3:null,Z4:null,Z5:null,Z6:null}},intervals:[],drills:[],poolLength:25,teacher:'',tests:{run2k:'',pushups:null,plank:'',agility:'',swim50:''}};
+ const w={id:id(),date,type,mesoId:mesoId||mesoByDate(date)?.id||null,title:defaults[type],done:false,note:'',startClock:'',endClock:'',sessionDurationMin:null,sessionDurationSource:null,effort:null,seriesReserve:null,runParentId:null,runSegmentKind:'main',runDistanceScope:'unclassified',warmupDistanceKm:null,cooldownDistanceKm:null,ascentM:null,driftPercent:null,wellbeing:'Óptimo',exercises:[],cardio:{distance:null,duration:'',plannedDistance:null,plannedPace:'',avgHr:null,maxHr:null,calories:null,zoneMins:{Z1:null,Z2:null,Z3:null,Z4:null,Z5:null,Z6:null}},intervals:[],drills:[],poolLength:25,teacher:'',tests:{run2k:'',pushups:null,plank:'',agility:'',swim50:''}};
  if(type==='gym')w.exercises=DEFAULT_GYM_EXERCISES.map(newExercise);
  if(type==='swim'){w.cardio.plannedDistance=700;}
  return w;
 }
 function initialDB(){
  let mesocycles=Array.from({length:8},(_,i)=>({id:id(),title:`M${i+1} · ${phaseBrief[i]}`,start:addDays('2026-11-16',28*i),end:addDays('2026-11-16',28*i+27),phase:getPhase(i),description:phaseDesc[i]}));
- const db={version:3,mesocycles,workouts:[],polar:[],body:[],settings:{goal2k:'9:00',targetDate:'2027-06-30',reference:{run2k:'9:33',pushups:23,plank:'1:13',agility:'14',swim50:''}},createdAt:new Date().toISOString()};
+ const db={version:3,mesocycles,workouts:[],polar:[],body:[],settings:{goal2k:'9:00',targetDate:'2027-07-01',reference:{run2k:'9:33',pushups:23,plank:'1:13',agility:'14',swim50:''}},createdAt:new Date().toISOString()};
  const plans=[['Carrera Z2 · readaptación',null,null],['6 × 400 m · velocidad',400,'1:50'],['5 × 500 m · desarrollo',500,'2:15'],['4 × 600 m · específico',600,'2:39'],['4 × 800 m · resistencia',800,'3:35'],['3 × 1000 m · ritmo objetivo',1000,'4:35'],['6 × 400 m · afinamiento',400,'1:47'],['Test 2 km / simulación',null,null]];
  const nrep=[0,6,5,4,4,3,6,0];
  mesocycles.forEach((m,mi)=>{
@@ -569,11 +579,11 @@ function renderLeisureStats(){
  return `<div class="card" style="margin-top:15px"><h2>🚶 Caminatas y 🎾 pádel</h2><p class="help">Sesiones registradas desde Polar Flow o manualmente. Los pasos diarios se contabilizan en Actividad y sueño, sin sumarlos otra vez aquí.</p><div class="grid4" style="margin:14px 0"><div class="stat"><div class="k-label">Caminatas</div><div class="k-value">${walks.length}</div></div><div class="stat"><div class="k-label">Distancia caminada</div><div class="k-value">${fmtN(walkedKm,1)} km</div></div><div class="stat"><div class="k-label">Tiempo caminando</div><div class="k-value">${fmtN(walkMinutes/60,1)} h</div></div><div class="stat"><div class="k-label">Pádel</div><div class="k-value">${padels.length}</div><div class="k-foot">${fmtN(padelMinutes/60,1)} horas</div></div></div><div class="two"><div><h3>Km por caminata</h3>${lineChart(chart,'km')}</div><div><h3>Últimas actividades</h3>${last.length?last.map(w=>`<div class="listrow"><div><b>${typeIcon(w.type)} ${typeLabel(w.type)}</b><div class="meta">${fmtDate(w.date)}${w.startClock?' · '+esc(w.startClock):''}</div></div><span class="meta">${esc(summary(w))}</span></div>`).join(''):'<div class="emptystate">Cuando registres un partido de pádel o un paseo, aparecerán aquí.</div>'}</div></div></div>`;
 }
 function calc(){
- let done=db.workouts.filter(w=>w.done),run=done.filter(w=>w.type==='run'),swim=done.filter(w=>w.type==='swim'),gym=done.filter(w=>w.type==='gym');
- let km=run.reduce((a,w)=>a+nz(w.cardio?.distance),0),meters=swim.reduce((a,w)=>a+swimMeters(w),0);
+ let done=db.workouts.filter(w=>w.done&&!w.sessionOutcome&&(w.type!=='run'||!isLinkedRun(w))),run=done.filter(w=>w.type==='run'),swim=done.filter(w=>w.type==='swim'),gym=done.filter(w=>w.type==='gym');
+ let km=runPrimaryRows(run).reduce((a,w)=>a+(runSessionKm(w)||0),0),meters=swim.reduce((a,w)=>a+swimMeters(w),0);
  // El volumen cuenta series reales GUARDADAS aunque la sesión siga en curso.
  let allSets=db.workouts.filter(w=>w.type==='gym').flatMap(w=>(w.exercises||[]).flatMap(e=>(e.sets||[]).map(s=>({w,e,s}))));
- let volume=allSets.reduce((a,r)=>a+(gymFields(r.e).kg&&gymFields(r.e).reps&&nz(r.s.actualKg)>0&&nz(r.s.actualReps)>0?nz(r.s.actualKg)*nz(r.s.actualReps):0),0);
+ let volume=db.workouts.filter(w=>w.type==='gym'&&!w.sessionOutcome).reduce((a,w)=>a+(w.exercises||[]).reduce((b,e)=>b+gymRealVolume(e),0),0);
  let best2k=[...done.filter(w=>w.type==='test').map(w=>parseTime(w.tests?.run2k)),...run.filter(w=>Math.abs(nz(w.cardio?.distance)-2)<.02).map(w=>parseTime(w.cardio?.duration))].filter(x=>x>0).sort((a,b)=>a-b)[0]||null;
  return {done,run,swim,gym,km,meters,volume,best2k,allSets};
 }
@@ -595,8 +605,23 @@ function gymRecords(){
  }));
  return records;
 }
+
+function addSuppliedOctoberTest(){
+ const key='SUB9_test_2026_10_03_user',date='2026-10-03';
+ const original=db.workouts.find(w=>w.type==='test'&&w.date===date&&!w.sessionOutcome);
+ if(original){const t=original.tests||{};const pairs={run2k:'9:33.3',swim50:'0:58',pushups:23,plank:'1:13',agility:'14.0'};
+  let edited=false;for(const [k,v] of Object.entries(pairs))if(t[k]===null||t[k]===undefined||t[k]===''){t[k]=v;edited=true;}
+  if(edited){original.tests=t;persist();}return;
+ }
+ // Si ya hay otro registro de test con los mismos valores o ID no duplicamos.
+ if(db.workouts.some(w=>w.id===key))return;
+ const w=newWorkout(date,'test',null);w.id=key;w.title='Test físico · resultados confirmados';w.done=true;w.completedAt=date+'T12:00:00';w.note='Resultados aportados por el usuario para el test del 3 de octubre de 2026.';
+ w.tests={run2k:'9:33.3',swim50:'0:58',pushups:23,plank:'1:13',agility:'14.0'};
+ db.workouts.push(w);persist();
+}
+
 function testRecords(){
- let source=[];db.workouts.filter(w=>w.done&&w.type==='test').forEach(w=>{let t=w.tests||{};source.push({date:w.date,run2k:parseTime(t.run2k),pushups:num(t.pushups),plank:parseTime(t.plank),agility:parseTime(t.agility),swim50:parseTime(t.swim50)});});
+ let source=[];db.workouts.filter(w=>w.done&&w.type==='test'&&!w.sessionOutcome).forEach(w=>{let t=w.tests||{};source.push({date:w.date,run2k:parseTime(t.run2k),pushups:num(t.pushups),plank:parseTime(t.plank),agility:parseTime(t.agility),swim50:parseTime(t.swim50)});});
  return source;
 }
 function bestOf(arr,kind){let valid=arr.filter(x=>x!==null&&Number.isFinite(x));if(!valid.length)return null;return kind==='min'?Math.min(...valid):Math.max(...valid)}
@@ -660,20 +685,163 @@ function applyAutomaticSessionDuration(w){
 }
 function internalTrainingLoad(w){
  if(!w?.done||w.sessionOutcome||w.type==='other')return null;
- const d=workoutMinutes(w),r=num(w.effort);
+ const d=observedWorkoutMinutes(w),r=num(w.effort);
  return d>0&&r>=1&&r<=10?Math.round(d*r*10)/10:null;
 }
 function meanValid(values){const a=values.filter(x=>x!==null&&Number.isFinite(x));return a.length?a.reduce((s,v)=>s+v,0)/a.length:null;}
+
+/* v3.20: conciliación conservadora de carrera. Nunca se suman dos fuentes sin indicar alcance. */
+const availableRunNumber=v=>{const x=num(v);return x!==null&&x>=0?x:null;};
+function isLinkedRun(w){return w?.type==='run'&&!!w.runParentId&&db.workouts.some(p=>p.id===w.runParentId&&p.type==='run'&&p.id!==w.id);}
+function runChildRows(w){return db.workouts.filter(x=>x.type==='run'&&x.runParentId===w.id&&x.id!==w.id&&x.date===w.date&&!x.sessionOutcome);}
+function runSessionSummary(w){
+ const intervals=w.intervals||[],done=intervals.filter(it=>parseTime(it.actualTime)>0),secs=done.map(it=>parseTime(it.actualTime));
+ let workSec=secs.reduce((a,b)=>a+b,0),measuredWorkSec=0,workKm=0,unmeasured=0,restSec=0,restMeasured=0,restPlanned=0,restKm=0;
+ let hrMean=[],hrMax=[],endHr=[],rpeSeries=[];
+ for(const [i,it] of intervals.entries()){
+  const t=parseTime(it.actualTime),d=availableRunNumber(it.actualDistance);
+  if(t>0){if(d!==null&&d>0){workKm+=d/1000;measuredWorkSec+=t;}else unmeasured++;
+   if(num(it.avgHr)>0)hrMean.push(num(it.avgHr));if(num(it.maxHr)>0)hrMax.push(num(it.maxHr));if(num(it.rpe)>0)rpeSeries.push(num(it.rpe));}
+  if(i<intervals.length-1){const real=availableRunNumber(it.actualRestSec),plan=availableRunNumber(it.restSec);
+   if(real!==null){restSec+=real;restMeasured++;}else if(plan!==null){restSec+=plan;restPlanned++;}
+   const rd=availableRunNumber(it.actualRestDistanceM);if(rd!==null)restKm+=rd/1000;
+   const h=num(it.recoveryEndHr);if(h>0)endHr.push(h);
+  }
+ }
+ const warmKm=availableRunNumber(w.warmupDistanceKm)||0,coolKm=availableRunNumber(w.cooldownDistanceKm)||0;
+ const ownPiecesKm=workKm+restKm+warmKm+coolKm;
+ const children=runChildRows(w).filter(x=>x.done).map(x=>({w:x,km:runSessionSummary(x).km,minutes:observedWorkoutMinutes(x)}));
+ const childKm=children.reduce((a,x)=>a+(x.km>0?x.km:0),0),childSec=children.reduce((a,x)=>a+(x.minutes>0?x.minutes*60:0),0);
+ const directKm=num(w.cardio?.distance),scope=w.runDistanceScope||'unclassified';
+ const componentKm=ownPiecesKm+childKm;
+ // 'additional': campo cardio independiente de series; 'total': campo cardio total verificado;
+ // sin clasificar: elegir mayor evidencia, evitando sumar información superpuesta.
+ const km=scope==='additional'?Math.max(0,directKm||0)+componentKm:Math.max(directKm||0,componentKm);
+ const ambiguous=scope==='unclassified'&&directKm>0&&componentKm>0&&Math.abs(directKm-componentKm)>.08;
+ const minSec=workSec+restSec+(num(w.warmupMin)||0)*60+(num(w.cooldownMin)||0)*60+childSec;
+ const ev=durationEvidence(w),actual=ev.observed>0?ev.observed:null;
+ const totalSec=Math.max(actual||0,ev.seconds||0,minSec);
+ const meanPace=measuredWorkSec>0&&workKm>0?measuredWorkSec/workKm:null;
+ const reps=intervals.filter(it=>parseTime(it.actualTime)>0);
+ const repPaces=reps.map(it=>{const d=num(it.actualDistance),t=parseTime(it.actualTime);return d>0&&t>0?t/(d/1000):null;}).filter(x=>x!==null);
+ const allRepPaces=reps.map(it=>{const d=num(it.actualDistance),t=parseTime(it.actualTime);return d>0&&t>0?t/(d/1000):null;});const first=allRepPaces[0]??null,last=allRepPaces.at(-1)??null;
+ return {km:km>0?Math.round(km*1000)/1000:null,scope,ambiguous,workKm,restKm,componentKm,childKm,unmeasured,children,
+  workSec,restSec,totalSec:totalSec>0?totalSec:null,observedSec:actual,estimatedSec:!actual&&minSec>0,restMeasured,restPlanned,
+  performed:reps.length,planned:intervals.length,avgPaceSecKm:meanPace,bestPace:repPaces.length?Math.min(...repPaces):null,
+  worstPace:repPaces.length?Math.max(...repPaces):null,firstLastPaceDiff:first!==null&&last!==null?last-first:null,
+  avgHr:meanValid(hrMean),maxHr:hrMax.length?Math.max(...hrMax):null,endHr:meanValid(endHr),seriesRpe:meanValid(rpeSeries)};
+}
+function runPrimaryRows(ws){return ws.filter(w=>w.type==='run'&&!isLinkedRun(w));}
+function runSessionKm(w){return w.type==='run'?runSessionSummary(w).km:null;}
+function runSummariesForRange(start,end){return runPrimaryRows(db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.done&&!w.sessionOutcome&&w.type==='run')).map(w=>({w,s:runSessionSummary(w)}));}
+function metricOrDash(v,dec=1,suffix=''){return v===null||v===undefined?'Sin registrar':fmtN(v,dec)+suffix;}
+function paceFmtSeconds(s){return s===null||!Number.isFinite(s)?'—':timeFmt(s)+'/km';}
+function weeklyStart(d){return addDays(d,-(asDate(d).getDay()+6)%7);}
+function trainingMinutes(w){const m=observedWorkoutMinutes(w);return m>0?m:null;}
+function observedWorkoutMinutes(w){
+ const explicit=num(w.sessionDurationMin);
+ if(explicit>0&&w.sessionDurationSource==='manual')return explicit;
+ const clock=clockSessionMinutes(w);if(clock>0)return clock;
+ const cardio=parseTime(w.cardio?.duration),e=durationEvidence(w);
+ if(cardio>0&&!e.underreported)return cardio/60;
+ if(explicit>0&&w.sessionDurationSource!=='interval-estimate'&&!e.underreported)return explicit;
+ return null;
+}
+function verifiedLoad(w){if(!w?.done||w.sessionOutcome||w.type==='other')return null;const t=observedWorkoutMinutes(w),r=num(w.effort);return t!==null&&r>=1&&r<=10?Math.round(t*r*10)/10:null;}
+function gymRealVolume(ex){const f=gymFields(ex);if(!f.kg||!f.reps)return 0;const limbs=ex.unilateral&&ex.repsPerSide?2:1,loads=ex.unilateral&&ex.weightPerSide?2:1;
+ return (ex.sets||[]).reduce((a,st)=>a+(num(st.actualKg)>0&&num(st.actualReps)>0?num(st.actualKg)*num(st.actualReps)*limbs*loads:0),0);
+}
+function gymExerciseStats(w){return (w.exercises||[]).filter(e=>(e.sets||[]).some(st=>gymSetRecorded(e,st))).map(ex=>{
+ const weighted=(ex.sets||[]).filter(st=>num(st.actualKg)>0&&num(st.actualReps)>0);
+ const recorded=(ex.sets||[]).filter(st=>gymSetRecorded(ex,st));
+ const best=recorded.slice().sort((a,b)=>{const aKg=num(a.actualKg)||0,bKg=num(b.actualKg)||0,aRep=num(a.actualReps)||0,bRep=num(b.actualReps)||0;
+  return (bKg*(1+bRep/30))-(aKg*(1+aRep/30))||bRep-aRep;})[0];
+ const old=db.workouts.filter(x=>x.type==='gym'&&x.id!==w.id&&x.date<=w.date&&!x.sessionOutcome).sort((a,b)=>b.date.localeCompare(a.date)||String(b.completedAt||'').localeCompare(String(a.completedAt||''))).flatMap(x=>(x.exercises||[]).filter(e=>gymNameKey(e.name)===gymNameKey(ex.name)).map(e=>({w:x,e}))).find(o=>o.w.date<w.date||o.w.id!==w.id);
+ const f=gymFields(ex),prev=old?.e,prevReal=prev?(prev.sets||[]).filter(st=>gymSetRecorded(prev,st)):[];
+ const prevBest=prevReal.slice().sort((a,b)=>((num(b.actualKg)||0)*(1+(num(b.actualReps)||0)/30))-((num(a.actualKg)||0)*(1+(num(a.actualReps)||0)/30)))[0]||null;
+ return {name:ex.name,f,ex,best,prev,prevBest,volume:gymRealVolume(ex),previousVolume:prev?gymRealVolume(prev):null};
+ });}
+function runSeriesSummaryHtml(w){if(w.type!=='run')return '';const s=runSessionSummary(w);
+ const warning=s.ambiguous?'<div class="inline-note">⚠ La distancia global y los bloques pueden solaparse. Elige el alcance del campo «Distancia real» antes de consolidar el total.</div>':'';
+ return `<div class="card" style="margin:12px 0"><h3>Resumen de series y sesión</h3>${warning}<div class="metric-grid" style="margin:10px 0">
+ ${[['Series hechas',s.performed+'/'+s.planned],['Distancia calculada',s.km===null?'—':fmtN(s.km,3)+' km'+(s.ambiguous?' ⚠':'')],['Trabajo efectivo',s.workSec?timeFmt(s.workSec):'—'],['Recuperación entre series',s.restSec?timeFmt(s.restSec):'—'],['Tiempo total (mín. si estimado)',s.totalSec?timeFmt(s.totalSec)+(s.estimatedSec?' *':''):'—'],['Ritmo medio de trabajo',paceFmtSeconds(s.avgPaceSecKm)],['Mejor serie',paceFmtSeconds(s.bestPace)],['Peor serie',paceFmtSeconds(s.worstPace)],['Primera - última',s.firstLastPaceDiff===null?'—':(s.firstLastPaceDiff>0?'+':'')+fmtN(s.firstLastPaceDiff,0)+' s/km'],['FC media series',metricOrDash(s.avgHr,0,' lpm')],['FC máxima series',metricOrDash(s.maxHr,0,' lpm')],['RPE global',metricOrDash(num(w.effort),0,'/10')]].map(([a,b])=>`<div class="card stat"><div class="k-label">${a}</div><div class="k-value" style="font-size:17px">${b}</div></div>`).join('')}</div>
+ <p class="help">El ritmo medio efectivo usa exclusivamente repeticiones con tiempo y metros reales. Distancia de trabajo solo con metros reales registrados. ${s.unmeasured?'Faltan metros reales en '+s.unmeasured+' serie(s). ':''}Las recuperaciones previstas sin registro real son una estimación; nunca se incluye recuperación tras la última serie. Los kilómetros pueden requerir verificar el alcance del total.</p></div>`;
+}
+function runChartHtml(w){const intervals=(w.intervals||[]).filter(x=>parseTime(x.actualTime)>0);if(!intervals.length)return '';
+ const rows=intervals.map((it,i)=>({n:i+1,real:num(it.actualDistance)>0?parseTime(it.actualTime)/(num(it.actualDistance)/1000):null,
+  target:intervalTimed(it)?meanValid([paceSeconds(it.targetPaceFast),paceSeconds(it.targetPaceSlow)].filter(x=>x>0)):
+  num(it.distance)>0&&parseTime(it.plannedTime)>0?parseTime(it.plannedTime)/(num(it.distance)/1000):null,
+  avg:num(it.avgHr),max:num(it.maxHr),end:num(it.recoveryEndHr),rpe:num(it.rpe)}));
+ const chart=(key,title,unit='')=>{const available=rows.filter(x=>x[key]!==null&&x[key]>0);return available.length?`<div class="card"><h3>${title}</h3>${lineChart(available.map(x=>({date:'S'+x.n,y:x[key]})),unit)}</div>`:'';};
+ const planned=rows.filter(x=>x.target>0),actual=rows.filter(x=>x.real>0);
+ return `<div class="two" style="margin-top:12px">${chart('real','Ritmo REAL por serie (s/km)','s/km')}${chart('target','Ritmo OBJETIVO por serie (s/km)','s/km')}${chart('avg','FC media por serie','lpm')}${chart('max','FC máxima por serie','lpm')}${chart('end','FC al finalizar recuperación','lpm')}${chart('rpe','RPE por repetición','/10')}</div><p class="help">Ritmos previstos y realizados se presentan en gráficos independientes para no confundirlos. Solo se trazan puntos con datos reales.</p>`;
+}
+function recoveryTrendData(key,days=84){const d=polarList().filter(x=>x.date>=addDays(today(),1-days)&&x.date<=today());const vals=d.map(p=>({date:p.date,value:num(key==='nightManual'?p.nightHr:key==='nightApprox'?p.nightHr5min:p[key])}));
+ return vals.map((v,i)=>{const range=n=>vals.filter(x=>x.date>=addDays(v.date,1-n)&&x.date<=v.date).map(x=>x.value).filter(x=>x!==null);
+  const a=range(7),b=range(28);return {...v,avg7:a.length>=3?meanValid(a):null,avg28:b.length>=7?meanValid(b):null,n7:a.length,n28:b.length};});}
+function recoveryTrendHtml(){const metrics=[['sleepHours','Sueño (h)'],['hrv','HRV (ms)'],['nightManual','FC mínima nocturna REAL (lpm)'],['nightApprox','FC aproximada sobre medias de 5 minutos (lpm)'],['steps','Pasos diarios']];
+ return `<div class="card" style="margin-top:15px"><h2>Tendencias de recuperación · 7 y 28 días</h2><p class="help">Medias móviles calculadas solo con días disponibles (mínimo 3 días para 7 d y 7 días para 28 d). La FC nocturna real y la aproximada se mantienen separadas. La HRV aislada no diagnostica sobreentrenamiento.</p>
+ ${metrics.map(([key,label])=>{const d=recoveryTrendData(key),valid=d.filter(x=>x.value!==null),last=d.at(-1),v=valid.at(-1),m7=d.filter(x=>x.avg7!==null).at(-1),m28=d.filter(x=>x.avg28!==null).at(-1);
+ return `<div class="card" style="margin:10px 0"><h3>${label}</h3><div class="meta">Días disponibles: ${valid.length}/${d.length||0} · Último: ${v?fmtDate(v.date)+' '+fmtN(v.value,1):'sin datos'} · Media 7 d: ${m7?fmtN(m7.avg7,1)+' ('+m7.n7+' días)':'—'} · Media 28 d: ${m28?fmtN(m28.avg28,1)+' ('+m28.n28+' días)':'—'}</div>${polarChart([{name:'Media móvil 7 días',color:'#5ddab6',unit:key==='steps'?'pasos':key==='sleepHours'?'h':key==='hrv'?'ms':'lpm',points:d.filter(x=>x.avg7!==null).map(x=>({date:x.date,y:x.avg7}))},{name:'Media móvil 28 días',color:'#8fbdff',unit:key==='steps'?'pasos':key==='sleepHours'?'h':key==='hrv'?'ms':'lpm',points:d.filter(x=>x.avg28!==null).map(x=>({date:x.date,y:x.avg28}))}])}</div>`}).join('')}</div>`;
+}
+function qualityReportForRange(start,end){const workouts=db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.date<=today()&&w.done&&!w.sessionOutcome&&w.type!=='other'&&!isLinkedRun(w));
+ const missing={RPE:0,Duracion:0,Pulsaciones:0,Molestias:0,Distancias:0,Recuperacion:0};
+ for(const w of workouts){if(num(w.effort)===null)missing.RPE++;if(!(workoutMinutes(w)>0))missing.Duracion++;if(num(w.cardio?.avgHr)===null&&w.type!=='gym')missing.Pulsaciones++;if(num(w.muscleDiscomfort)===null)missing.Molestias++;
+ if(w.type==='run'&&runSessionKm(w)===null||w.type==='swim'&&!(swimMeters(w)>0))missing.Distancias++;}
+ const days=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);const dateSpan=Math.max(0,Math.min(diffDays(start,end)+1,diffDays(start,today())+1));missing.Recuperacion=Math.max(0,dateSpan-days.filter(x=>num(x.sleepHours)!==null&&num(x.hrv)!==null).length);
+ return {n:workouts.length,missing,dateSpan};
+}
+function gymRecordCountInRange(start,end){const rs=gymRecords();let n=0;
+ for(const r of Object.values(rs)){const byDate={};for(const st of r.sets){const score=st.unit==='s'||st.kg===null?st.reps||0:st.e1rm||st.kg||0;byDate[st.date]=Math.max(byDate[st.date]||0,score);}
+ let prior=0;for(const [date,value] of Object.entries(byDate).sort((a,b)=>a[0].localeCompare(b[0]))){if(value>prior){if(date>=start&&date<=end)n++;prior=value;}}
+ }
+ return n;
+}
+function trainingMinutesForRange(start,end){const d=db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.done&&!w.sessionOutcome&&w.type!=='other'&&!isLinkedRun(w));
+ const by={},valid=d.map(w=>{const m=trainingMinutes(w);if(m>0)by[w.type]=(by[w.type]||0)+m;return m;});return {by,total:valid.every(v=>v>0)?valid.reduce((a,b)=>a+b,0):null,n:valid.filter(v=>v>0).length,missing:valid.filter(v=>!(v>0)).length};}
+
+
+function preserveRunTargets(w){if(w?.type!=='run'||w.originalRunTargets)return;
+ w.originalRunTargets={date:w.date,cardioPace:w.cardio?.plannedPace||'',cardioDistance:w.cardio?.plannedDistance??null,
+  intervals:(w.intervals||[]).map(it=>({id:it.id||null,mode:intervalTimed(it)?'time':'distance',plannedTime:it.plannedTime||'',distance:it.distance??null,
+   targetPaceFast:it.targetPaceFast||'',targetPaceSlow:it.targetPaceSlow||''}))};
+}
+function originalRunTargetsHtml(w){if(!w.originalRunTargets)return '';
+ const orig=w.originalRunTargets;return `<details class="card" style="margin:10px 0"><summary><b>Objetivos originales conservados (no modificados por Polar)</b></summary>
+ <p class="help">Objetivo global: ${esc(orig.cardioPace||'no indicado')} · Distancia ${orig.cardioDistance??'—'} km.</p>
+ ${(orig.intervals||[]).map((it,i)=>`<div class="meta">Serie ${i+1}: ${esc(it.mode)} · ${esc(it.plannedTime||'—')} · ${it.distance??'—'} m · ${esc(it.targetPaceFast||'—')}–${esc(it.targetPaceSlow||'—')}/km</div>`).join('')}</details>`;
+}
+function z2AerobicDrift(w){const m=num(w.z2FirstHr),n=num(w.z2SecondHr),a=paceSeconds(w.z2FirstPace),b=paceSeconds(w.z2SecondPace),t=workoutMinutes(w);
+ if(!(m>0&&n>0&&a>0&&b>0&&t>=20))return null;
+ const first=(1000/a)/m,last=(1000/b)/n;return Math.round((1-last/first)*1000)/10;
+}
+function gymComparisonHtml(w){const rows=gymExerciseStats(w);if(!rows.length)return '';
+ const pct=(a,b)=>a!==null&&b!==null&&b!==0?fmtN((a-b)/b*100,1)+' %':'—';
+ const cell=v=>v===null||v===undefined?'—':fmtN(v,1);
+ return `<div class="card" style="margin-top:12px"><h3>Comparativa con la última sesión equivalente</h3><div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Ejercicio</th><th>Peso antes → ahora</th><th>Rep. antes → ahora</th><th>RIR antes → ahora</th><th>Volumen antes → ahora</th><th>Diferencia</th></tr></thead><tbody>
+ ${rows.map(x=>{const a=x.prevBest||{},b=x.best||{},prevV=x.previousVolume,newV=x.volume;
+ return `<tr><td>${esc(x.name)}<div class="meta">${x.prev?'Comparado con '+fmtDate(x.prev.date):'Primera sesión registrada'}</div></td><td>${cell(num(a.actualKg))} → ${cell(num(b.actualKg))} kg</td><td>${cell(num(a.actualReps))} → ${cell(num(b.actualReps))}</td><td>${cell(num(a.rir))} → ${cell(num(b.rir))}</td><td>${cell(prevV)} → ${cell(newV)} kg·rep</td><td>${prevV===null?'Sin base':(newV-prevV>=0?'+':'')+fmtN(newV-prevV,1)+' kg·rep ('+pct(newV,prevV)+')'}</td></tr>`;}).join('')}</tbody></table></div>
+ <p class="help">Una subida de kilos con distinto RIR o menos repeticiones no demuestra por sí sola una mejora de fuerza. El volumen incorpora unilateralidad solo cuando la configuras; los registros históricos sin estos datos se mantienen sin reinterpretar.</p></div>`;
+}
+function scopedGymRecordsHtml(){const todayDate=today(),latestGym=db.workouts.filter(w=>w.type==='gym'&&!w.sessionOutcome&&(w.exercises||[]).some(e=>(e.sets||[]).some(st=>gymSetRecorded(e,st)))).sort((a,b)=>b.date.localeCompare(a.date))[0]?.date||todayDate,wk=weeklyStart(todayDate),m=getMeso(),ranges=[['Última sesión',latestGym,latestGym],['Semana',wk,addDays(wk,6)],['Mesociclo',m?.start||wk,m?.end||todayDate],['Histórico','1900-01-01',todayDate]];
+ const records=gymRecords();return `<div class="card" style="margin-top:15px"><h2>Marcas por período</h2><p class="help">Se indican pesos máximos, repeticiones máximas y segundos máximos por separado. Estas marcas no equivalen siempre a una mejora de fuerza.</p>
+ <div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Ejercicio</th>${ranges.map(r=>`<th>${r[0]}</th>`).join('')}</tr></thead><tbody>
+ ${Object.values(records).sort((a,b)=>a.name.localeCompare(b.name,'es')).map(r=>`<tr><td>${esc(r.name)}</td>${ranges.map(([label,start,end])=>{const sets=r.sets.filter(v=>v.date>=start&&v.date<=end);if(!sets.length)return '<td>—</td>';
+ const timed=sets.some(v=>v.unit==='s'),weighted=sets.some(v=>v.kg>0);const max=weighted?Math.max(...sets.map(v=>v.kg||0)):Math.max(...sets.map(v=>v.reps||0));const repsAtMax=weighted?Math.max(...sets.filter(v=>v.kg===max).map(v=>v.reps||0)):null;return '<td>'+fmtN(max,1)+(timed?' s':weighted?' kg'+(repsAtMax?' × '+fmtN(repsAtMax,0)+' rep.':''):' rep.')+'</td>';}).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+}
+function z2FullHistoryHtml(){const rows=z2Workouts();return `<div class="card" style="margin-top:15px"><h2>Histórico completo · rodajes Z2</h2><p class="help">La deriva cardíaca solo se calcula con FC y ritmos de ambas mitades y al menos 20 minutos de sesión; el dato no se inventa. Compara ritmos con FC y recorrido similares.</p>
+ <div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Duración</th><th>Dist.</th><th>Ritmo</th><th>FC media / máx.</th><th>Z2 min / %</th><th>Desnivel +</th><th>RPE</th><th>Deriva</th></tr></thead><tbody>${rows.slice().reverse().map(x=>`<tr><td>${fmtDate(x.date)}</td><td>${x.duration?timeFmt(x.duration):'—'}</td><td>${fmtN(x.km,2)} km</td><td>${paceFmtSeconds(x.pace*60)}</td><td>${metricOrDash(x.hr,0)} / ${metricOrDash(x.hrMax,0)}</td><td>${x.z2mins!==null?fmtN(x.z2mins,0)+' min':'—'} / ${x.z2pct!==null?fmtN(x.z2pct,1)+' %':'—'}</td><td>${metricOrDash(x.ascent,0)}</td><td>${metricOrDash(x.rpe,0)}</td><td>${x.drift!==null?fmtN(x.drift,1)+' %':'—'}</td></tr>`).join('')}</tbody></table></div></div>`;}
+
 function rangeStats(start,end){
- const w=db.workouts.filter(x=>x.date>=start&&x.date<=end),done=w.filter(x=>x.done&&!x.sessionOutcome&&x.type!=='other');
- const runs=done.filter(x=>x.type==='run'),swims=done.filter(x=>x.type==='swim');
+ const w=db.workouts.filter(x=>x.date>=start&&x.date<=end),done=w.filter(x=>x.done&&!x.sessionOutcome&&x.type!=='other'&&(x.type!=='run'||!isLinkedRun(x)));
+ const runs=runPrimaryRows(done.filter(x=>x.type==='run')),swims=done.filter(x=>x.type==='swim');
  const gym=w.filter(x=>x.type==='gym'&&!x.sessionOutcome);
- const volume=gym.reduce((tot,x)=>tot+(x.exercises||[]).reduce((a,e)=>a+(!gymFields(e).kg||!gymFields(e).reps?0:(e.sets||[]).reduce((b,s)=>b+(nz(s.actualKg)>0&&nz(s.actualReps)>0?nz(s.actualKg)*nz(s.actualReps):0),0)),0),0);
+ const volume=gym.reduce((tot,x)=>tot+(x.exercises||[]).reduce((a,e)=>a+gymRealVolume(e),0),0);
  const eligible=w.filter(x=>x.date<=today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other'));
  const futurePlanned=w.filter(x=>x.date>today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other')).length;
  const d=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);
  const loads=done.map(internalTrainingLoad).filter(x=>x!==null);
- return {start,end,runKm:runs.reduce((a,x)=>a+nz(x.cardio?.distance),0),forceKg:volume,swimM:swims.reduce((a,x)=>a+swimMeters(x),0),sleep:meanValid(d.map(x=>num(x.sleepHours))),sleepN:d.filter(x=>num(x.sleepHours)!==null).length,hrv:meanValid(d.map(x=>num(x.hrv))),hrvN:d.filter(x=>num(x.hrv)!==null).length,load:loads.reduce((a,b)=>a+b,0),loadN:loads.length,withoutLoad:done.length-loads.length,planned:eligible.length,completed:done.filter(x=>x.date<=today()).length,futurePlanned,changed:w.filter(x=>!!x.sessionOutcome).length,cancelled:w.filter(x=>x.sessionOutcome==='cancelled').length,replaced:w.filter(x=>x.sessionOutcome==='replaced').length,workouts:w};
+ return {start,end,runKm:runs.reduce((a,x)=>a+(runSessionKm(x)||0),0),forceKg:volume,swimM:swims.reduce((a,x)=>a+swimMeters(x),0),sleep:meanValid(d.map(x=>num(x.sleepHours))),sleepN:d.filter(x=>num(x.sleepHours)!==null).length,hrv:meanValid(d.map(x=>num(x.hrv))),hrvN:d.filter(x=>num(x.hrv)!==null).length,load:loads.reduce((a,b)=>a+b,0),loadN:loads.length,withoutLoad:done.length-loads.length,planned:eligible.length,completed:done.filter(x=>x.date<=today()).length,futurePlanned,changed:w.filter(x=>!!x.sessionOutcome).length,cancelled:w.filter(x=>x.sessionOutcome==='cancelled').length,replaced:w.filter(x=>x.sessionOutcome==='replaced').length,workouts:w};
 }
 const trackingMetrics=[['runKm','Carrera','km',1],['forceKg','Volumen de fuerza','kg',0],['swimM','Natación','m',0],['sleep','Sueño medio','hh:mm',0],['hrv','HRV media','ms',0],['load','Carga interna','UA',0]];
 function trackingVal(m,key,unit,digits=0){let v=m[key];if(key==='load'&&m.loadN===0)return '—';if((key==='sleep'||key==='hrv')&&v===null)return '—';return unit==='hh:mm'?sleepClock(v):fmtN(v,digits)+(unit?' '+unit:'');}
@@ -683,7 +851,7 @@ function trackingDelta(before,after,key,unit){const x=before[key],y=after[key];i
  if(x===0)return y===0?'0 %':'Sin base anterior';
  return (y>=x?'+':'')+fmtN((y-x)/x*100,1)+' %';
 }
-function trackingRows(before,after,provisional=false){return trackingMetrics.map(([key,label,unit,dec])=>({key,label,prev:trackingVal(before,key,unit,dec),curr:trackingVal(after,key,unit,dec),delta:provisional&&['runKm','forceKg','swimM','load'].includes(key)?'Pendiente de finalizar la semana':trackingDelta(before,after,key,unit)}));}
+function trackingRows(before,after,provisional=false){return trackingMetrics.map(([key,label,unit,dec])=>({key,label,prev:trackingVal(before,key,unit,dec),curr:trackingVal(after,key,unit,dec),delta:trackingDelta(before,after,key,unit)+(provisional?' (prov.)':'')}));}
 function compareTableHtml(before,after){let rows=trackingRows(before,after);return `<div class="table-scroll"><table class="real-sets-table tracking-table"><thead><tr><th>Indicador</th><th>Anterior</th><th>Actual</th><th>Variación</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${r.label}</td><td>${r.prev}</td><td><b>${r.curr}</b></td><td>${r.delta}</td></tr>`).join('')}</tbody></table></div><p class="help">Carga interna: solo sesiones hechas con minutos y RPE global válidos. Sesiones sin esos datos: ${after.withoutLoad}; no se estima su carga. El volumen de gimnasio incluye series reales guardadas, aunque el gimnasio quede en curso. Los promedios de sueño y HRV usan los días con datos.</p>`;}
 function previousPeriod(p,scope){if(scope==='meso'){const all=[...db.mesocycles].sort((a,b)=>a.start.localeCompare(b.start));let i=all.findIndex(x=>x.id===p.id||x.start===p.start);return i>0?{start:all[i-1].start,end:all[i-1].end}:null;}
  if(scope==='month'){const d=new Date(p.start+'T12:00:00');d.setMonth(d.getMonth()-1);const start=dateKey(d);const end=addDays(p.start,-1);return {start,end};}
@@ -695,26 +863,30 @@ function testMeasures(){return [
  {key:'plank',name:'Plancha',limit:52,lower:false,unit:'time'},
  {key:'agility',name:'Agilidad',limit:14.6,lower:true,unit:'seconds'}];}
 function testValue(key,v){return ['run2k','swim50','plank'].includes(key)?parseTime(v):num(v);}
-function testValueText(s,v){return v===null?'—':s.unit==='time'?timeFmt(v):fmtN(v,s.unit==='seconds'?1:0)+(s.unit==='seconds'?' s':'');}
+function testValueText(s,v){return v===null?'—':s.unit==='time'&&s.key==='run2k'&&v%1?`${Math.floor(v/60)}:${String(Math.floor(v%60)).padStart(2,'0')},${Math.round((v%1)*10)}`:s.unit==='time'?timeFmt(v):fmtN(v,s.unit==='seconds'?1:0)+(s.unit==='seconds'?' s':'');}
 function testHistory(key){return db.workouts.filter(x=>x.type==='test'&&x.done&&!x.sessionOutcome).map(w=>({date:w.date,value:testValue(key,w.tests?.[key])})).filter(x=>x.value!==null&&x.value>0).sort((a,b)=>a.date.localeCompare(b.date));}
 function trackingTests(){const ref=db.settings?.reference||{};return testMeasures().map(s=>{const hist=testHistory(s.key),latest=hist.at(-1),best=hist.length?hist.reduce((a,b)=>s.lower?a.value<b.value?a:b:a.value>b.value?a:b):null;
- const value=latest?.value??testValue(s.key,ref[s.key]);const source=latest?'Test guardado':'Referencia sin fecha';const margin=value===null?null:(s.lower?s.limit-value:value-s.limit);return {...s,hist,latest,best,value,source,margin,passed:value===null?null:margin>=0};});}
+ const value=latest?.value??testValue(s.key,ref[s.key]);const source=latest?'Test guardado':'Referencia sin fecha';const exigida=num(db.settings?.testThresholds?.[s.key])??s.limit;const margin=value===null?null:(s.lower?exigida-value:value-exigida);return {...s,hist,latest,best,value,source,margin,passed:value===null?null:margin>=0};});}
 function comparableRuns(){const groups={};
  for(const w of db.workouts.filter(w=>w.type==='run'&&w.done&&!w.sessionOutcome)){
   const a=w.intervals||[];if(!a.length)continue;
   const timed=a.every(x=>intervalTimed(x)),byDistance=!timed&&a.every(x=>!intervalTimed(x)&&num(x.distance)>0&&num(x.distance)===num(a[0].distance));
   if(!timed&&!byDistance)continue;
   const k=timed?`${a.length} × ${timeFmt(parseTime(a[0].plannedTime)||num(a[0].plannedDurationSec)||360)} tiempo`:`${a.length} × ${a[0].distance} m`;
-  const secs=a.map(x=>parseTime(x.actualTime)).filter(x=>x>0);if(!secs.length)continue;
-  const rests=a.slice(0,-1).map(x=>num(x.restSec)).filter(x=>x!==null);
+  const secs=a.map(x=>timed?(num(x.actualDistance)>0&&parseTime(x.actualTime)>0?parseTime(x.actualTime)/(num(x.actualDistance)/1000):null):parseTime(x.actualTime)).filter(x=>x>0);if(!secs.length)continue;
+  const rests=a.slice(0,-1).map(x=>num(x.actualRestSec)).filter(x=>x!==null);
   const avg=meanValid(secs),sd=Math.sqrt(secs.reduce((s,v)=>s+(v-avg)**2,0)/secs.length);
-  (groups[k]??=[]).push({date:w.date,k,recorded:secs.length,total:a.length,avg,best:Math.min(...secs),worst:Math.max(...secs),cv:sd/avg*100,rest:meanValid(rests),hrAvg:meanValid(a.map(x=>num(x.avgHr))),hrMax:Math.max(0,...a.map(x=>nz(x.maxHr))),rpe:num(w.effort),pain:num(w.muscleDiscomfort)});
+  (groups[k]??=[]).push({date:w.date,k,timed,recorded:secs.length,total:a.length,avg,best:Math.min(...secs),worst:Math.max(...secs),cv:sd/avg*100,rest:meanValid(rests),hrAvg:meanValid(a.map(x=>num(x.avgHr))),hrMax:Math.max(0,...a.map(x=>nz(x.maxHr))),rpe:num(w.effort),pain:num(w.muscleDiscomfort)});
  }
  return Object.entries(groups).map(([key,rows])=>({key,rows:rows.sort((a,b)=>b.date.localeCompare(a.date))})).sort((a,b)=>b.rows.length-a.rows.length);
 }
-function z2Workouts(){return db.workouts.filter(w=>w.type==='run'&&w.done&&!w.sessionOutcome).map(w=>{const c=w.cardio||{},d=num(c.distance),secs=parseTime(c.duration),z=c.zoneMins||{},total=Object.values(z).reduce((s,v)=>s+nz(v),0);if(!(d>0&&secs>0))return null;
- const isZ2=/\bZ2\b|zona 2|rodaje suave|base aeróbica/i.test(w.title||'')||(total>0&&nz(z.Z2)/total>=.5);
- if(!isZ2)return null;const hr=num(c.avgHr);return {date:w.date,pace:secs/d/60,hr,km:d,eff:hr>0?d/(secs/60)/hr:null};}).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date));}
+function z2Workouts(){return runPrimaryRows(db.workouts.filter(w=>w.type==='run'&&w.done&&!w.sessionOutcome)).map(w=>{
+ const c=w.cardio||{},d=runSessionKm(w),secs=runSessionSummary(w).totalSec||parseTime(c.duration),z=c.zoneMins||{},total=Object.values(z).reduce((s,v)=>s+(num(v)>0?num(v):0),0);
+ if(!(d>0&&secs>0))return null;
+ const isZ2=/\bZ2\b|zona 2|rodaje suave|base aeróbica/i.test(w.title||'')||(total>0&&nz(z.Z2)/total>=.5);if(!isZ2)return null;
+ const hr=num(c.avgHr),z2mins=num(z.Z2),drift=z2AerobicDrift(w);
+ return {date:w.date,pace:secs/d/60,hr,hrMax:num(c.maxHr),km:d,duration:secs,z2mins,z2pct:z2mins!==null&&secs>0&&z2mins<=(secs/60)+.2?z2mins/(secs/60)*100:null,
+ ascent:num(w.ascentM),rpe:num(w.effort),drift,eff:hr>0?d/(secs/60)/hr:null};}).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date));}
 function recoveryStatus(){const dates=polarList();const latest=dates.filter(x=>x.date<=today()).at(-1);const date=latest?.date||today();const base=dates.filter(x=>x.date<addDays(date,-2)&&x.date>=addDays(date,-31));
  const baseline=(k)=>{const a=base.map(k).filter(x=>x!==null);return {n:a.length,value:meanValid(a)};};
  const sleep=baseline(x=>num(x.sleepHours)),hrv=baseline(x=>num(x.hrv)),heart=baseline(x=>nightHeartValue(x));
@@ -736,8 +908,8 @@ function trackingAlerts(){let items=[];for(const w of db.workouts.filter(w=>w.do
  if(w.type==='run'&&(w.intervals||[]).some(s=>s.polarSuspect))items.push(`${fmtDate(w.date)} · Parcial Polar pendiente de revisión`);
  }return items.slice(-12).reverse();}
 function saveTrackingGoals(){db.settings??={};db.settings.testThresholds=db.settings.testThresholds||{};for(const s of testMeasures()){
- const el=$('goal_'+s.key);if(!el)continue;const v=s.unit==='time'?parseTime(el.value):num(el.value);if(v!==null&&v>0)db.settings.testThresholds[s.key]=v;
- }persist();render();toast('Mínimos personales guardados. Comprueba siempre las bases oficiales de tu convocatoria.');}
+ const el=document.querySelector('[data-path="goal_'+s.key+'"]');if(!el)continue;const v=s.unit==='time'?parseTime(el.value):num(el.value);if(v!==null&&v>0)db.settings.testThresholds[s.key]=v;
+ }db.settings.personalTestGoals=db.settings.personalTestGoals||{};for(const s of testMeasures()){const el=document.querySelector('[data-path="personal_goal_'+s.key+'"]');if(!el)continue;const v=s.unit==='time'?parseTime(el.value):num(el.value);if(v!==null&&v>0)db.settings.personalTestGoals[s.key]=v;}persist();render();toast('Marcas exigidas guardadas. Comprueba siempre las bases oficiales de tu convocatoria.');}
 function addTrackingEvent(){const date=$('trackingEventDate')?.value,title=$('trackingEventTitle')?.value?.trim();if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!title)return toast('Introduce fecha y nombre del test.',true);
  db.settings??={};db.settings.events??=[];db.settings.events.push({id:id(),date,title:title.slice(0,80)});persist();render();toast('Fecha registrada.');}
 function deleteTrackingEvent(itemId){if(!confirm('¿Eliminar este evento del calendario?'))return;db.settings.events=(db.settings.events||[]).filter(x=>x.id!==itemId);persist();render();}
@@ -750,15 +922,16 @@ function renderTracking(){const m=getMeso(),t=today(),weekStart=addDays(t,-(asDa
  <div class="kpis" style="margin-bottom:14px"><div class="card stat"><div class="k-label">Carga interna · 7 días</div><div class="k-value">${current.loadN?fmtN(current.load,0):'—'}</div><div class="k-foot">UA · ${current.loadN} sesiones calculadas${current.withoutLoad?' · '+current.withoutLoad+' incompletas':''}</div></div><div class="card stat"><div class="k-label">Objetivo pruebas</div><div class="k-value">${days===null?'—':days<0?'Pasado':days+' días'}</div><div class="k-foot">${goalDate?fmtDate(goalDate):'Configura fecha en Datos'}</div></div><div class="card stat"><div class="k-label">Ejecución semanal</div><div class="k-value">${current.completed}/${current.planned}</div><div class="k-foot">${current.changed} canceladas o sustituidas</div></div><div class="card stat"><div class="k-label">Últimos tests registrados</div><div class="k-value">${checks.filter(x=>x.hist.length).length}/5</div><div class="k-foot">El resto usa referencias sin fecha</div></div></div>
  <div class="two"><div class="card"><h2>Comparación entre semanas</h2><p class="help">${fmtDate(prevStart)}–${fmtDate(prevEnd)} frente a ${fmtDate(weekStart)}–${fmtDate(weekEnd)}</p>${compareTableHtml(prior,current)}</div>
  <div class="card"><h2>Recuperación · indicador orientativo</h2><div class="recovery-state ${recovery.state.startsWith('Verde')?'ok':recovery.state.startsWith('Rojo')?'bad':'warn'}">${esc(recovery.state)}</div><p class="help">${recovery.available} indicadores utilizables · datos revisados hasta ${fmtDate(recovery.date)}. Usa tus 28–31 días previos como referencia (mínimo 5 lecturas por métrica).</p>${recovery.reasons.length?recovery.reasons.map(x=>`<div class="listrow">${esc(x)}</div>`).join(''):'<p class="help">No hay alertas con los datos disponibles. Los datos ausentes no empeoran el semáforo.</p>'}<p class="footnote">Orientación, no diagnóstico ni autorización médica para entrenar. Considera también dolor, síntomas, sensaciones y consejo profesional.</p></div></div>
- <div class="card" style="margin-top:15px"><h2>Las cinco pruebas SUB9</h2><p class="help">Última marca de test, mejor marca y margen respecto a tus mínimos configurables. Las referencias iniciales sin fecha NO se presentan como test reciente. Confirma requisitos de tu convocatoria.</p>
- <div class="tracking-test-grid">${checks.map(s=>{const goal=num(db.settings?.testThresholds?.[s.key])??s.limit;const margin=s.value===null?null:(s.lower?goal-s.value:s.value-goal);const passed=margin===null?null:margin>=0;return `<div class="tracking-test"><div class="meta">${s.name}</div><h3>${testValueText(s,s.value)}</h3><span class="taskflag ${passed===null?'pending':passed?'done':'progress'}">${passed===null?'Sin registro':passed?'Cumple mínimo':'Por mejorar'}</span><div class="meta">${s.source}${s.latest?' · '+fmtDate(s.latest.date):''}</div><div class="meta">Mínimo: ${testValueText(s,goal)} · Mejor test: ${s.best?testValueText(s,s.best.value)+' ('+fmtDate(s.best.date)+')':'—'}</div><div class="meta">Margen: ${margin===null?'—':(margin>=0?'+':'')+testValueText(s,margin<0?-margin:margin)+(margin<0?' por debajo':' a favor')}</div>${s.hist.length>1?lineChart(s.hist.map(x=>({date:x.date,y:x.value})),s.unit):''}</div>`;}).join('')}</div>
- <div class="borderline"></div><h3>Mínimos personalizables</h3><div class="grid3">${checks.map(s=>field(s.name,'goal_'+s.key,s.unit==='time'?timeFmt(num(db.settings?.testThresholds?.[s.key])??s.limit):num(db.settings?.testThresholds?.[s.key])??s.limit,'text')).join('')}</div><button class="small" data-action="track-save-goals">Guardar mínimos</button></div>
- <div class="two" style="margin-top:15px"><div class="card"><h2>Series equivalentes</h2><p class="help">Mismo número de repeticiones y misma distancia o duración. Compara mejor/peor, regularidad, descanso, FC y RPE.</p>${equiv.length?equiv.slice(0,8).map(g=>`<h3>${esc(g.key)} · ${g.rows.length} sesiones</h3><div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Media</th><th>Mejor/peor</th><th>CV</th><th>Desc.</th><th>FC med/máx</th><th>RPE</th><th>Dolor</th></tr></thead><tbody>${g.rows.slice(0,8).map(x=>`<tr><td>${fmtDate(x.date)}</td><td>${timeFmt(x.avg)}</td><td>${timeFmt(x.best)} / ${timeFmt(x.worst)}</td><td>${fmtN(x.cv,1)}%</td><td>${x.rest===null?'—':fmtN(x.rest,0)+'s'}</td><td>${x.hrAvg===null?'—':fmtN(x.hrAvg,0)} / ${x.hrMax||'—'}</td><td>${x.rpe??'—'}</td><td>${x.pain??'—'}</td></tr>`).join('')}</tbody></table></div>`).join(''):'<p class="emptystate">Registra dos sesiones del mismo tipo con parciales reales para empezar a compararlas.</p>'}</div>
+ <div class="card" style="margin-top:15px"><h2>Las cinco pruebas SUB9</h2><p class="help">Última marca de test, mejor marca y margen respecto a tus marcas exigidas configurables. Las referencias iniciales sin fecha NO se presentan como test reciente. Confirma requisitos de tu convocatoria.</p>
+ <div class="tracking-test-grid">${checks.map(s=>{const goal=num(db.settings?.testThresholds?.[s.key])??s.limit;const margin=s.value===null?null:(s.lower?goal-s.value:s.value-goal);const passed=margin===null?null:margin>=0;return `<div class="tracking-test"><div class="meta">${s.name}</div><h3>${testValueText(s,s.value)}</h3><span class="taskflag ${passed===null?'pending':passed?'done':'progress'}">${passed===null?'Sin registro':passed?'Cumple mínimo':'Por mejorar'}</span><div class="meta">${s.source}${s.latest?' · '+fmtDate(s.latest.date):''}</div><div class="meta">Marca exigida: ${testValueText(s,goal)} · Objetivo personal: ${testValueText(s,num(db.settings?.personalTestGoals?.[s.key])??goal)} · Mejor test: ${s.best?testValueText(s,s.best.value)+' ('+fmtDate(s.best.date)+')':'—'}</div><div class="meta">Margen: ${margin===null?'—':(margin>=0?'+':'')+testValueText(s,margin<0?-margin:margin)+(margin<0?' por debajo':' a favor')}</div>${s.hist.length>1?lineChart(s.hist.map(x=>({date:x.date,y:x.value})),s.unit):''}</div>`;}).join('')}</div>
+ <div class="borderline"></div><h3>Marcas exigidas (convocatoria) y objetivos personales</h3><div class="grid3">${checks.map(s=>field(s.name,'goal_'+s.key,s.unit==='time'?timeFmt(num(db.settings?.testThresholds?.[s.key])??s.limit):num(db.settings?.testThresholds?.[s.key])??s.limit,'text')).join('')}</div><h4>Objetivos personales (independientes de la marca exigida)</h4><div class="grid3">${checks.map(s=>field(s.name,'personal_goal_'+s.key,s.unit==='time'?timeFmt(num(db.settings?.personalTestGoals?.[s.key])??num(db.settings?.testThresholds?.[s.key])??s.limit):num(db.settings?.personalTestGoals?.[s.key])??num(db.settings?.testThresholds?.[s.key])??s.limit,'text')).join('')}</div><button class="small" data-action="track-save-goals">Guardar marcas exigidas</button></div>
+ <div class="two" style="margin-top:15px"><div class="card"><h2>Series equivalentes</h2><p class="help">Mismo número de repeticiones y misma distancia o duración. Compara mejor/peor, regularidad, descanso, FC y RPE.</p>${equiv.length?equiv.slice(0,8).map(g=>`<h3>${esc(g.key)} · ${g.rows.length} sesiones</h3><div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Media</th><th>Mejor/peor</th><th>CV</th><th>Desc.</th><th>FC med/máx</th><th>RPE</th><th>Dolor</th></tr></thead><tbody>${g.rows.slice(0,8).map(x=>`<tr><td>${fmtDate(x.date)}</td><td>${timeFmt(x.avg)}${x.timed?'/km':''}</td><td>${timeFmt(x.best)}${x.timed?'/km':''} / ${timeFmt(x.worst)}${x.timed?'/km':''}</td><td>${fmtN(x.cv,1)}%</td><td>${x.rest===null?'—':fmtN(x.rest,0)+'s'}</td><td>${x.hrAvg===null?'—':fmtN(x.hrAvg,0)} / ${x.hrMax||'—'}</td><td>${x.rpe??'—'}</td><td>${x.pain??'—'}</td></tr>`).join('')}</tbody></table></div>`).join(''):'<p class="emptystate">Registra dos sesiones del mismo tipo con parciales reales para empezar a compararlas.</p>'}</div>
  <div class="card"><h2>Ritmo y pulso en Z2</h2><p class="help">Solo rodajes Z2 identificables por título o mayoría de tiempo en Z2 y con distancia y duración reales. La FC es opcional.</p>${lineChart(z.map(x=>({date:x.date,y:x.pace})),'min/km')}<div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Km</th><th>Ritmo</th><th>FC</th></tr></thead><tbody>${z.slice(-12).reverse().map(x=>`<tr><td>${fmtDate(x.date)}</td><td>${fmtN(x.km,1)}</td><td>${formatPaceKm(x.pace*60)}/km</td><td>${x.hr??'—'}</td></tr>`).join('')}</tbody></table></div><p class="footnote">Compara ritmos a pulsaciones similares y condiciones semejantes; el ritmo por sí solo no demuestra mayor eficiencia.</p></div></div>
  <div class="two" style="margin-top:15px"><div class="card"><h2>Histórico de molestias</h2><p class="help">Relación temporal entre zona, intensidad, ejercicio, duración de recuperación y carga interna de sesión.</p>${injuries.length?injuries.slice(0,25).map(w=>`<div class="listrow"><div><b>${fmtDate(w.date)} · ${esc(w.painArea||'Zona no anotada')}</b><div class="meta">${esc(w.painExercise||w.title)} · ${esc(w.painMoment||'momento sin registrar')} · al día siguiente ${esc(w.painNextDay||'sin evaluar')} · recuperación ${num(w.recoveryDays)===null?'—':w.recoveryDays+' d'}</div></div><div><b>${num(w.muscleDiscomfort)??'—'}/10</b><div class="meta">${internalTrainingLoad(w)??'—'} UA</div></div></div>`).join(''):'<div class="emptystate">Cuando registres molestias en un entrenamiento, aparecerán aquí.</div>'}</div>
  <div class="card"><h2>Datos pendientes de revisar</h2>${trackingAlerts().length?trackingAlerts().map(x=>`<div class="listrow">${esc(x)}</div>`).join(''):'<p class="help">No se han detectado campos esenciales pendientes entre las sesiones marcadas como hechas.</p>'}<div class="borderline"></div><h3>Calendario de tests y competiciones</h3><div class="grid2"><input type="date" id="trackingEventDate" value="${today()}"><input id="trackingEventTitle" type="text" maxlength="80" placeholder="Test 2 km / Carrera"></div><button class="small soft" data-action="track-add-event" style="margin-top:8px">Añadir fecha</button>${events.map(e=>`<div class="listrow"><span>${fmtDate(e.date)} · ${esc(e.title)}</span><button class="small danger" data-action="track-delete-event" data-id="${esc(e.id)}">Quitar</button></div>`).join('')}</div></div>
  <div class="card" style="margin-top:15px"><h2>Mapa de actividad · últimos 28 días</h2>${trackingHeatMap()}</div>
  <div class="card" style="margin-top:15px"><h2>Conclusiones del mesociclo</h2><p class="help">${esc(m?.title||'Sin mesociclo')} · se incluirán literalmente en el PDF del mesociclo.</p><textarea id="coachConclusions" maxlength="3000" rows="5" placeholder="Objetivos alcanzados, cambios, recomendaciones y siguientes pasos">${esc(m?.coachConclusions||'')}</textarea><button class="small soft" data-action="track-save-notes">Guardar conclusiones</button></div>`;
+  out+=recoveryTrendHtml()+z2FullHistoryHtml();
  return out;
 }
 
@@ -979,9 +1152,11 @@ function workoutFromPlan(row,date,m,wi){const w=newWorkout(date,row.type,m.id);w
    if(reps>0){let baseTitle=row.title||'Series de carrera';w.title=/^\d+\s*[×x]\s*\d+\s*m\b/i.test(baseTitle)?baseTitle.replace(/^\d+\s*[×x]\s*\d+\s*m\b/i,`${reps} × ${metres} m`):`${reps} × ${metres} m · ${baseTitle}`;w.cardio.plannedPace=targets.pace?targets.pace+'/km':'';}
   }
  }
+ preserveRunTargets(w);
  return w;
 }
 function planCopyGoals(dest,planned){
+ preserveRunTargets(dest);
  dest.title=planned.title;dest.templateKey=planned.templateKey;dest.planWeek=planned.planWeek;dest.cardio??={};dest.cardio.plannedDistance=planned.cardio.plannedDistance;dest.cardio.plannedPace=planned.cardio.plannedPace;
  if(dest.type==='run'){dest.intervals=planned.intervals;dest.intervalMode=planned.intervalMode;}
  if(dest.type==='gym')dest.exercises=planned.exercises;
@@ -1063,7 +1238,7 @@ function lineChart(data,unit='',invert=false){
  const py=y=>ymax-(y-lo)/(hi-lo)*(ymax-ymin);
  let path=smoothChartPath(data.map((o,i)=>({x:px(i),y:py(o.y)})));
  let grid=[0,.5,1].map(t=>{let y=ymax-(ymax-ymin)*t;return `<line x1="44" x2="650" y1="${y}" y2="${y}" stroke="#37516a" stroke-dasharray="3 5"/><text class="chartaxis" x="4" y="${y+4}">${fmtN(lo+(hi-lo)*t,1)}</text>`}).join('');
- return `<div class="chartwrap"><svg viewBox="0 0 670 225" role="img" aria-label="Gráfico de evolución"><defs><linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67dfb7" stop-opacity=".26"/><stop offset="100%" stop-color="#67dfb7" stop-opacity="0"/></linearGradient></defs>${grid}<path d="${path} L ${px(data.length-1)} ${ymax} L ${px(0)} ${ymax} Z" fill="url(#areaGradient)"/><path d="${path}" fill="none" stroke="#72e6c2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${data.map((o,i)=>`<circle cx="${px(i)}" cy="${py(o.y)}" r="4.3" fill="#79eac5" stroke="#122638" stroke-width="2"><title>${esc(o.date)} · ${fmtN(o.y,1)} ${esc(unit)}</title></circle>`).join('')}<text class="chartaxis" x="44" y="206">${fmtDate(data[0].date)}</text><text class="chartaxis" x="650" y="206" text-anchor="end">${fmtDate(data[data.length-1].date)}</text></svg></div>`;
+ return `<div class="chartwrap"><svg viewBox="0 0 670 225" role="img" aria-label="Gráfico de evolución"><defs><linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67dfb7" stop-opacity=".26"/><stop offset="100%" stop-color="#67dfb7" stop-opacity="0"/></linearGradient></defs>${grid}<path d="${path} L ${px(data.length-1)} ${ymax} L ${px(0)} ${ymax} Z" fill="url(#areaGradient)"/><path d="${path}" fill="none" stroke="#72e6c2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${data.map((o,i)=>`<circle cx="${px(i)}" cy="${py(o.y)}" r="4.3" fill="#79eac5" stroke="#122638" stroke-width="2"><title>${esc(o.date)} · ${fmtN(o.y,1)} ${esc(unit)}</title></circle>`).join('')}<text class="chartaxis" x="44" y="206">${/^\d{4}-\d{2}-\d{2}$/.test(data[0].date)?fmtDate(data[0].date):esc(data[0].date)}</text><text class="chartaxis" x="650" y="206" text-anchor="end">${/^\d{4}-\d{2}-\d{2}$/.test(data[data.length-1].date)?fmtDate(data[data.length-1].date):esc(data[data.length-1].date)}</text></svg></div>`;
 }
 function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(),key=gymNameKey(statExercise);if(!rec[key]&&keys.length){key=keys[0];statExercise=rec[key].name}let selected=rec[key];
  let selectedSets=selected?.sets||[],isTimedStat=selectedSets.some(st=>st.unit==='s'),hasWeightedStats=selectedSets.some(st=>st.kg>0),maxKg=isTimedStat?bestOf(selectedSets.map(st=>st.reps),'max'):hasWeightedStats?bestOf(selectedSets.map(st=>st.kg),'max'):bestOf(selectedSets.map(st=>st.reps),'max'),maxE1rm=isTimedStat?null:bestOf(selectedSets.map(s=>s.e1rm),'max');
@@ -1083,7 +1258,7 @@ function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(
  <h3>Tiempo en zonas</h3>${zoneTotal?Object.entries(zones).map(([z,v])=>`<div class="barline"><div class="label">${z}</div><div class="track"><i style="width:${v/zoneTotal*100}%"></i></div><div class="amount">${fmtN(v,0)} min</div></div>`).join(''):`<div class="emptystate">Introduce los minutos de Z1 a Z6 en tus sesiones de carrera para ver la distribución.</div>`}</div></div>
  <div class="two" style="margin-top:15px"><div class="card"><h2>Récords en pruebas físicas</h2><div class="record-grid" style="margin-top:12px"><div class="record"><div class="subject">2 km</div><div class="value">${bests.run2k?timeFmt(bests.run2k):'—'}</div><small>Menor tiempo</small></div><div class="record"><div class="subject">Flexiones</div><div class="value">${bests.pushups??'—'}</div><small>Máximo repeticiones</small></div><div class="record"><div class="subject">Plancha</div><div class="value">${bests.plank?timeFmt(bests.plank):'—'}</div><small>Mayor duración</small></div><div class="record"><div class="subject">Agilidad</div><div class="value">${bests.agility!=null?fmtN(bests.agility,1)+' s':'—'}</div><small>Menor tiempo</small></div><div class="record"><div class="subject">50 m natación</div><div class="value">${bests.swim50?timeFmt(bests.swim50):'—'}</div><small>Menor tiempo</small></div></div></div>
  <div class="card"><h2>Mejores series de carrera</h2><p class="help">Se comparan repeticiones de igual distancia, no series diferentes.</p>${Object.keys(ivalGroups).length?Object.values(ivalGroups).sort((a,b)=>a.distance-b.distance).map(x=>`<div class="listrow"><div><b>${fmtN(x.distance,0)} metros</b><div class="meta">${fmtDate(x.date)} · ${pace(x.distance/1000,x.secs)}</div></div><div class="numaccent">${timeFmt(x.secs)}</div></div>`).join(''):`<div class="emptystate">Aquí aparecerán tus mejores 400, 500, 600, 800 o 1.000 m cuando registres los tiempos de cada repetición.</div>`}
- <div class="borderline"></div><h3>Todos tus ejercicios con marcas</h3>${keys.length?keys.map(k=>{let r=rec[k],timed=r.sets.some(st=>st.unit==='s'),mx=bestOf(r.sets.map(st=>timed?st.reps:st.kg),'max');return `<div class="listrow"><span>${esc(r.name)} <span class="muted tiny">(${r.sets.length} series)</span></span><b>${mx===null?'—':fmtN(mx,timed?0:1)+(timed?' s':' kg')}</b></div>`}).join(''):`<div class="meta">Aún sin registros.</div>`}</div></div><p class="footnote">El 1RM es una estimación matemática, no un intento máximo real. En ejercicios a peso corporal o de duración, el récord relevante puede ser el mayor número de repeticiones o segundos.</p>${renderSwimStats()}${renderLeisureStats()}`;
+ <div class="borderline"></div><h3>Todos tus ejercicios con marcas</h3>${keys.length?keys.map(k=>{let r=rec[k],timed=r.sets.some(st=>st.unit==='s'),mx=bestOf(r.sets.map(st=>timed?st.reps:st.kg),'max');return `<div class="listrow"><span>${esc(r.name)} <span class="muted tiny">(${r.sets.length} series)</span></span><b>${mx===null?'—':fmtN(mx,timed?0:1)+(timed?' s':' kg')}</b></div>`}).join(''):`<div class="meta">Aún sin registros.</div>`}</div></div><p class="footnote">El 1RM es una estimación matemática, no un intento máximo real. En ejercicios a peso corporal o de duración, el récord relevante puede ser el mayor número de repeticiones o segundos.</p>${scopedGymRecordsHtml()}${renderSwimStats()}${renderLeisureStats()}`;
 }
 /* ===== POLAR: MÉTRICAS, RECUPERACIÓN Y GRÁFICAS ===== */
 const POLAR_ZONES=['Z1','Z2','Z3','Z4','Z5','Z6'];
@@ -1250,10 +1425,10 @@ function createPdfDocument(heading,items,mesoHeader=''){
  function section(str){ensure(33);y-=11;fill(L,y-5,4,15,C.teal);txt(String(str).toUpperCase(),L+12,y,11,true,C.navy);y-=17;stroke(L,y,R,y,C.line,1);y-=12}
  function cards(arr){const cw=(R-L-20)/3,ch=58;for(let i=0;i<arr.length;i+=3){ensure(ch+10);for(let j=0;j<3&&arr[i+j];j++){const k=arr[i+j],x=L+j*(cw+10);fill(x,y-ch,cw,ch,C.soft,C.line);fill(x,y-ch,3,ch,C.teal);txt(String(k.value),x+11,y-26,16,true,C.navy);txt(String(k.label).slice(0,26),x+11,y-43,8,false,C.muted);}y-=ch+10;} }
  function chart(bars,chartTitle='DISTRIBUCIÓN DE SESIONES'){ensure(26+bars.length*23);txt(chartTitle,L,y,9.5,true,C.navy);y-=19;
-  const mx=Math.max(1,...bars.map(b=>b.value));
+  const mx=Math.max(1,...bars.map(b=>num(b.value)??0));
   bars.forEach((b,i)=>{txt(String(b.label),L+1,y,8.4,false,C.muted);fill(L+118,y-1,315,9,C.soft);
-   if(b.value>0)fill(L+118,y-1,Math.max(3,315*b.value/mx),9,b.color||C.teal);
-   txt(String(b.value),R-24,y,8.7,true,C.navy);y-=23;});y-=7;
+   if(num(b.value)>0)fill(L+118,y-1,Math.max(3,315*num(b.value)/mx),9,b.color||C.teal);
+   txt(num(b.value)===null?'s/d':String(b.value),R-24,y,8.7,true,C.navy);y-=23;});y-=7;
  }
  function comparison(e){const rows=e.rows||[],headers=['INDICADOR','ANTERIOR','ACTUAL','VARIACIÓN'];ensure(38+rows.length*22);fill(L,y-23,R-L,24,C.navy2);[L+8,L+216,L+302,L+396].forEach((x,i)=>txt(headers[i],x,y-16,8,true,C.white));y-=30;
   for(const row of rows){fill(L,y-19,R-L,20,C.soft,C.line);[row.label,row.prev,row.curr,row.delta].forEach((v,i)=>txt(String(v).slice(0,i===0?33:i===3?40:15),[L+8,L+216,L+302,L+396][i],y-13,i===3?7.1:8.2,i===2,C.ink));y-=23;}y-=8;}
@@ -1320,7 +1495,7 @@ function professionalComparisonItems(p,scope){const previous=previousPeriod(p,sc
  else items.push({kind:'item',text:'No existe un mesociclo anterior con el que comparar.'});
  const tests=trackingTests();items.push({kind:'section',text:'Progreso hacia las cinco pruebas SUB9'});
  for(const t of tests){const goal=num(db.settings?.testThresholds?.[t.key])??t.limit,margin=t.value===null?null:t.lower?goal-t.value:t.value-goal;
-  items.push({kind:'item',text:t.name+': '+testValueText(t,t.value)+' | mínimo '+testValueText(t,goal)+' | '+(margin===null?'sin marca':margin>=0?'cumple':'por mejorar')+' | '+t.source+(t.latest?' '+fmtDate(t.latest.date):'')+' | mejor test: '+(t.best?testValueText(t,t.best.value)+' de '+fmtDate(t.best.date):'—')});}
+  items.push({kind:'item',text:t.name+': '+testValueText(t,t.value)+' | marca exigida '+testValueText(t,goal)+' | objetivo personal '+testValueText(t,num(db.settings?.personalTestGoals?.[t.key])??goal)+' | '+(margin===null?'sin marca':margin>=0?'cumple':'por mejorar')+' | '+t.source+(t.latest?' '+fmtDate(t.latest.date):'')+' | mejor test: '+(t.best?testValueText(t,t.best.value)+' de '+fmtDate(t.best.date):'—')});}
  if(scope==='meso'){
   const m=db.mesocycles.find(x=>x.id===p.id)||db.mesocycles.find(x=>x.start===p.start);
   items.push({kind:'section',text:'1. Objetivos iniciales y planificación'});
@@ -1330,7 +1505,7 @@ function professionalComparisonItems(p,scope){const previous=previousPeriod(p,sc
   items.push({kind:'section',text:'3. Evolución de carga interna semanal'});
   let bars=[];for(let i=0;i<Math.ceil((diffDays(p.start,p.end)+1)/7);i++){
    const rs=rangeStats(addDays(p.start,i*7),addDays(p.start,Math.min(diffDays(p.start,p.end),i*7+6)));
-   bars.push({label:'Semana '+(i+1)+(rs.loadN?' ('+rs.loadN+' datos)':' (sin RPE)'),value:rs.load});
+   bars.push({label:'Semana '+(i+1)+(rs.loadN?' ('+rs.loadN+' datos)':' (sin RPE)'),value:rs.loadN?rs.load:null});
   }items.push({kind:'chart',title:'CARGA INTERNA POR SEMANA · UA',bars});
   items.push({kind:'section',text:'4. Carrera, fuerza y natación'});
   items.push({kind:'normal',text:'Carrera '+fmtN(curr.runKm,1)+' km | Fuerza '+fmtN(curr.forceKg,0)+' kg x rep | Natación '+fmtN(curr.swimM,0)+' m. Series incompletas no aportan carga inventada.'});
@@ -1355,12 +1530,55 @@ function professionalComparisonItems(p,scope){const previous=previousPeriod(p,sc
  return items;
 }
 
+
+function coachPdfItems(p,scope){const out=[],rs=rangeStats(p.start,p.end),mins=trainingMinutesForRange(p.start,p.end),quality=qualityReportForRange(p.start,p.end);
+ const meso=db.mesocycles.find(x=>x.start<=p.start&&x.end>=p.start),week=meso?Math.floor(diffDays(meso.start,p.start)/7)+1:null;
+ out.push({kind:'section',text:'Resumen ampliado para el entrenador'});
+ out.push({kind:'normal',text:'Mesociclo '+(meso?.title||'sin asignar')+' | Semana '+(week??'—')+'/'+(meso?Math.ceil((diffDays(meso.start,meso.end)+1)/7):'—')+' | '+(meso?fmtDate(meso.start)+' al '+fmtDate(meso.end):'Fechas de mesociclo no disponibles')});
+ out.push({kind:'kpis',cards:[
+  {label:'Tiempo de entrenamiento',value:mins.total===null?'Parcial':timeFmt(mins.total*60,true)},
+  {label:'Carga interna sRPE',value:rs.loadN?fmtN(rs.load,0)+' UA':'Sin datos'},
+  {label:'Carrera total',value:fmtN(rs.runKm,2)+' km'},
+  {label:'Natación',value:fmtN(rs.swimM,0)+' m'},
+  {label:'Volumen de fuerza',value:fmtN(rs.forceKg,0)+' kg·rep'},
+  {label:'Récords establecidos',value:String(gymRecordCountInRange(p.start,p.end))},
+  {label:'Sesiones previstas vencidas',value:String(rs.planned)},
+  {label:'Cumplimiento hasta hoy',value:rs.completed+'/'+rs.planned},
+  {label:'Duraciones disponibles',value:mins.n+'/'+(mins.n+mins.missing)}]});
+ out.push({kind:'item',text:'Tiempo por disciplina (solo duraciones documentadas): '+Object.entries(mins.by).map(([k,v])=>typeLabel(k)+' '+timeFmt(v*60,true)).join(' | ') + (mins.missing?' | '+mins.missing+' sesiones sin duración':'')});
+ const bySport={};for(const w of db.workouts.filter(w=>w.date>=p.start&&w.date<=p.end&&w.done&&!w.sessionOutcome&&w.type!=='other'&&!isLinkedRun(w))){const value=verifiedLoad(w);if(value===null)continue;const sport=typeLabel(w.type);bySport[sport]=(bySport[sport]||0)+value;}
+ out.push({kind:'item',text:'Carga interna sRPE por disciplina: '+(Object.keys(bySport).length?Object.entries(bySport).map(([k,v])=>k+' '+fmtN(v,0)+' UA').join(' | '):'sin datos suficientes')+'. No equivale a la carga de Polar.'});
+
+ out.push({kind:'section',text:'Calidad de datos e información pendiente'});
+ out.push({kind:'item',text:'Sesiones reales examinadas: '+quality.n+' | '+Object.entries(quality.missing).map(([k,v])=>k+' sin dato '+v).join(' | ')+'. Los valores ausentes no se imputan a cero.'});
+ const times=runSummariesForRange(p.start,p.end);if(times.length){out.push({kind:'section',text:'Resumen de entrenamientos de carrera'});
+  for(const {w,s} of times){out.push({kind:'item',text:fmtDate(w.date)+' · '+cleanWorkoutTitle(w.title)+' | '+(s.km===null?'distancia sin registrar':fmtN(s.km,3)+' km')+(s.ambiguous?' (alcance por revisar)':'')+' | trabajo '+(s.workSec?timeFmt(s.workSec):'s/d')+' | recuperaciones '+(s.restSec?timeFmt(s.restSec):'s/d')+' | duración '+(s.totalSec?timeFmt(s.totalSec):'s/d')+' | series en reserva '+(num(w.seriesReserve)??'s/d')+' | FC '+(num(w.cardio?.avgHr)??'s/d')});}
+ }
+ const gyms=db.workouts.filter(w=>w.type==='gym'&&w.date>=p.start&&w.date<=p.end&&!w.sessionOutcome);
+ if(gyms.length){out.push({kind:'section',text:'Comparativa individual del gimnasio'});
+  for(const w of gyms){for(const x of gymExerciseStats(w)){out.push({kind:'item',text:fmtDate(w.date)+' · '+x.name+' | volumen '+fmtN(x.volume,0)+' vs '+(x.previousVolume===null?'sin previo':fmtN(x.previousVolume,0))+' kg·rep | serie mejor '+(num(x.best?.actualKg)??'—')+' kg x '+(num(x.best?.actualReps)??'—')+' | RIR '+(num(x.best?.rir)??'s/d')+' | RIR anterior '+(num(x.prevBest?.rir)??'s/d')});}}
+ }
+ const charts=[];for(let i=3;i>=0;i--){const a=addDays(weeklyStart(p.end),-i*7),b=addDays(a,6),n=rangeStats(a,b);charts.push({label:fmtDate(a).slice(0,7),value:n.loadN?n.load:null,missing:n.loadN===0});}
+ out.push({kind:'chart',title:'CARGA INTERNA · ÚLTIMAS CUATRO SEMANAS (UA)',bars:charts.map(x=>({label:x.label+(x.missing?' (sin datos)':''),value:x.value}))});
+ const prev4=rangeStats(addDays(weeklyStart(p.end),-28),addDays(weeklyStart(p.end),-1));
+ out.push({kind:'item',text:'Últimas cuatro semanas anteriores: '+fmtN(prev4.runKm,2)+' km carrera · '+fmtN(prev4.forceKg,0)+' kg·rep fuerza · '+(prev4.loadN?fmtN(prev4.load,0)+' UA sRPE':'carga sRPE sin datos')});
+ if(meso){const elapsed=Math.max(0,Math.min(diffDays(meso.start,today())+1,diffDays(meso.start,meso.end)+1)),base=rangeStats(meso.start,addDays(meso.start,Math.max(0,elapsed-1)));
+  const weeks=elapsed/7;out.push({kind:'item',text:'Mesociclo actual: media por 7 días equivalentes ('+fmtN(weeks,1)+' semanas transcurridas): '+fmtN(weeks>0?base.runKm/weeks:0,2)+' km carrera; '+(base.loadN&&weeks>0?fmtN(base.load/weeks,0)+' UA sRPE':'carga sin base suficiente')});}
+ const r7=polarList().filter(x=>x.date>=addDays(p.end,-6)&&x.date<=p.end),r28=polarList().filter(x=>x.date>=addDays(p.end,-27)&&x.date<=p.end);
+ const mean=(arr,k)=>meanValid(arr.map(x=>num(x[k])));
+ out.push({kind:'section',text:'Tendencias de recuperación y datos disponibles'});
+ for(const [key,name] of [['sleepHours','Sueño (h)'],['hrv','HRV (ms)'],['nightHr','FC mínima nocturna REAL (lpm)'],['nightHr5min','FC aproximada sobre medias 5 min (lpm)'],['steps','Pasos']]){
+  const a=mean(r7,key),b=mean(r28,key);out.push({kind:'item',text:name+' | media 7 d: '+(a===null?'s/d':fmtN(a,1))+' ('+r7.filter(x=>num(x[key])!==null).length+' días) | media 28 d: '+(b===null?'s/d':fmtN(b,1))+' ('+r28.filter(x=>num(x[key])!==null).length+' días)'});
+ }
+ return out;
+}
+
 function exportReportPdf(scope){
  const p=reportPeriod(scope);if(!p)return toast('Selecciona un periodo válido.',true);
  const {start,end,label,key}=p;
  const workouts=db.workouts.filter(w=>w.date>=start&&w.date<=end).sort((a,b)=>a.date.localeCompare(b.date));
- const completed=workouts.filter(w=>reportWorkoutState(w).complete);
- const run=completed.filter(w=>w.type==='run'),swim=completed.filter(w=>w.type==='swim');
+ const completed=workouts.filter(w=>reportWorkoutState(w).complete&&w.type!=='other'&&!isLinkedRun(w));
+ const run=runPrimaryRows(completed.filter(w=>w.type==='run')),swim=completed.filter(w=>w.type==='swim');
  const walks=completed.filter(w=>w.type==='walk'),padel=completed.filter(w=>w.type==='padel');
  const allGym=workouts.filter(w=>w.type==='gym');
  const gymStates=allGym.map(w=>({w,p:reportGymState(w)}));
@@ -1368,8 +1586,8 @@ function exportReportPdf(scope){
  const pending=workouts.filter(w=>reportWorkoutState(w).label==='PENDIENTE');
  const cancelled=workouts.filter(w=>w.sessionOutcome==='cancelled'),replaced=workouts.filter(w=>w.sessionOutcome==='replaced');
  const actualSets=allGym.flatMap(w=>(w.exercises||[]).flatMap(ex=>(ex.sets||[]).map((st,i)=>({date:w.date,name:ex.name,series:i+1,kg:isTimedGymExercise(ex)?null:num(st.actualKg),reps:(gymFields(ex).reps||gymFields(ex).seconds)?num(st.actualReps):null,rir:gymFields(ex).rir?num(st.rir):null,unit:gymUnit(ex),withKg:gymFields(ex).kg,withReps:gymFields(ex).reps})).filter(st=>st.reps>0||(st.withKg&&!st.withReps&&st.kg>0))));
- const withWeight=actualSets.filter(st=>st.kg>0),volume=withWeight.reduce((a,st)=>a+st.kg*(st.reps>0?st.reps:0),0);
- const totalKm=run.reduce((a,w)=>a+(num(w.cardio?.distance)||0),0),swimM=swim.reduce((a,w)=>a+swimMeters(w),0);
+ const withWeight=actualSets.filter(st=>st.kg>0),volume=allGym.reduce((a,w)=>a+(w.exercises||[]).reduce((b,e)=>b+gymRealVolume(e),0),0);
+ const totalKm=run.reduce((a,w)=>a+(runSessionKm(w)||0),0),periodTotals=rangeStats(start,end),swimM=swim.reduce((a,w)=>a+swimMeters(w),0);
  const walkKm=walks.reduce((a,w)=>a+(num(w.cardio?.distance)||0),0);
  const daily=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);
  const steps=daily.reduce((a,d)=>a+(num(d.steps)||0),0),stepsDays=daily.filter(d=>num(d.steps)!==null).length;
@@ -1380,10 +1598,10 @@ function exportReportPdf(scope){
  let items=[{kind:'normal',text:'PERÍODO: '+fmtDate(start)+' - '+fmtDate(end)+'   |   Generado: '+new Date().toLocaleDateString('es-ES')},
   {kind:'section',text:'Resumen ejecutivo'},
   {kind:'kpis',cards:[
-   {label:'Sesiones hechas',value:completed.length+'/'+workouts.length},
+   {label:'Sesiones hechas hasta hoy',value:periodTotals.completed+'/'+periodTotals.planned},
    {label:'Series registradas',value:String(actualSets.length)},
    {label:'Volumen real de fuerza',value:fmtN(volume,0)+' kg'},
-   {label:'Carrera registrada',value:fmtN(totalKm,1)+' km'},
+   {label:'Carrera registrada',value:fmtN(totalKm,2)+' km'},
    {label:'Natación registrada',value:fmtN(swimM,0)+' m'},
    {label:'Cambios del plan',value:String(cancelled.length+replaced.length)},
    {label:'Pasos Polar registrados',value:stepsDays?fmtN(steps,0):'Sin datos'}]},
@@ -1395,11 +1613,11 @@ function exportReportPdf(scope){
   {kind:'normal',text:'Caminatas: '+fmtN(walkKm,2)+' km  |  Pádel: '+padel.length+' sesiones  |  Carrera: '+run.length+' sesiones  |  Piscina: '+swim.length+' sesiones.'},
   {kind:'normal',text:'Sueño promedio (hh:mm): '+(sleepAvg===null?'sin datos':reportSleepAverage(sleepAvg))+'  |  HRV promedio: '+(hrvAvg===null?'sin datos':fmtN(hrvAvg,0)+' ms')+'  |  FC mín. manual: '+(realNightMin===null?'s/d':fmtN(realNightMin,0)+' lpm')+'  |  FC mín. aprox. 5 min: '+(approxNightMin===null?'s/d':'≈ '+fmtN(approxNightMin,0)+' lpm')},
   {kind:'section',text:'Diario de sesiones'}];
- items.splice(items.length-1,0,...professionalComparisonItems(p,scope));
+ items.splice(items.length-1,0,...professionalComparisonItems(p,scope),...coachPdfItems(p,scope));
  if(!workouts.length)items.push({kind:'warn',text:'No hay sesiones guardadas en las fechas seleccionadas. Comprueba la semana, mes o mesociclo elegido.'});
  for(const w of workouts){
   const st=reportWorkoutState(w),c=w.cardio||{};
-  items.push({kind:'session',date:fmtDate(w.date),sport:typeLabel(w.type),name:cleanWorkoutTitle(w.title),status:st.label,complete:st.complete});
+  items.push({kind:'session',date:fmtDate(w.date),sport:typeLabel(w.type),name:cleanWorkoutTitle(w.title)+(isLinkedRun(w)?' [BLOQUE VINCULADO]':''),status:st.label,complete:st.complete});
   if(w.sessionOutcome==='replaced')items.push({kind:'warn',text:'PLAN MODIFICADO | Tocaba: '+(originalWorkoutInfo(w)||'Entreno anterior no conservado')+' | Realizado en su lugar: descanso / recuperación.'});
   if(w.sessionOutcome==='cancelled')items.push({kind:'warn',text:'SESIÓN CANCELADA | Plan original: '+(originalWorkoutInfo(w)||w.title+' ('+typeLabel(w.type)+')')+'. No se contabiliza como completada.'});
   if(w.sessionOutcome)items.push({kind:'item',text:'Fecha de modificación: '+(w.changedAt?new Date(w.changedAt).toLocaleString('es-ES'):'sin fecha histórica registrada')+' | Motivo: '+(w.changeReason||'No indicado')});
@@ -1423,13 +1641,16 @@ function exportReportPdf(scope){
    });
    if(x.done>0&&x.weightedSets===0&&(w.exercises||[]).some(ex=>gymFields(ex).kg&&gymFields(ex).reps))items.push({kind:'item',text:'Sin series de fuerza con peso y repeticiones reales. Los ejercicios sin carga se muestran como repeticiones o segundos y no suman volumen en kg.'});
   }else{
-   const dist=['run','walk'].includes(w.type)&&num(c.distance)!==null?fmtN(c.distance,2)+' km':w.type==='swim'&&swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'';
+   const dist=['run','walk'].includes(w.type)&&((w.type==='run'?runSessionKm(w):num(c.distance))!==null)?fmtN(w.type==='run'?runSessionKm(w):num(c.distance),2)+' km':w.type==='swim'&&swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'';
    const evRun=w.type==='run'?durationEvidence(w):null;
    const displayDuration=evRun?.underreported?`Duración mínima ${timeFmt(evRun.seconds)} (Polar ${c.duration} incompatible)`:c.duration?'Duración '+c.duration:'';
    const detail=[dist,displayDuration,num(c.avgHr)!==null?'FC media '+fmtN(c.avgHr,0):''].filter(Boolean).join('  |  ');
    if(detail)items.push({kind:'item',text:detail});
    if(w.type==='swim')items.push({kind:'item',text:'Natación | Metros reales: '+(swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'sin registrar')+' | Duración real: '+(parseTime(c.duration)>0?timeFmt(parseTime(c.duration)):(workoutMinutes(w)>0?clockMinutesText(workoutMinutes(w)):'sin registrar'))+' | origen: '+(w.polarSourceId?'Polar / registro manual':'registro manual')});
    if(w.type==='run'){
+     const rs=runSessionSummary(w);items.push({kind:'item',text:'Resumen carrera: '+rs.performed+'/'+rs.planned+' series, '+(rs.km===null?'distancia sin registrar':fmtN(rs.km,3)+' km calculados')+', '+(rs.workSec?timeFmt(rs.workSec):'s/d')+' trabajo, '+(rs.restSec?timeFmt(rs.restSec):'s/d')+' recuperación entre repeticiones, '+(rs.totalSec?timeFmt(rs.totalSec):'s/d')+' duración completa.'});
+     if(rs.ambiguous)items.push({kind:'warn',text:'DISTANCIA POR REVISAR: dato global y bloques posiblemente solapados; comprueba el alcance para el total.'});
+     items.push({kind:'item',text:'Ritmo efectivo '+paceFmtSeconds(rs.avgPaceSecKm)+' | mejor '+paceFmtSeconds(rs.bestPace)+' | peor '+paceFmtSeconds(rs.worstPace)+' | cambio 1ª-última '+(rs.firstLastPaceDiff===null?'s/d':fmtN(rs.firstLastPaceDiff,1)+' s/km')+' | FC media/máx '+metricOrDash(rs.avgHr,0)+'/'+metricOrDash(rs.maxHr,0)+' | Series en reserva '+(num(w.seriesReserve)===null?'s/d':w.seriesReserve)});
     const zones=Object.entries(c.zoneMins||{}).filter(([z,v])=>/^Z[1-6]$/.test(z)&&num(v)!==null&&num(v)>0);
     items.push({kind:'item',text:zones.length?'Tiempo real por zonas FC: '+zones.map(([z,v])=>z+' '+clockMinutesText(v)).join(' | '):'Tiempo por zonas FC: no disponible (Polar no ha enviado datos o no se han anotado).'});
     const metrics=[`Calentamiento: ${reportMetric(w.warmupMin,' min')}`,`Vuelta a la calma: ${reportMetric(w.cooldownMin,' min')}`,`RPE sesión: ${reportMetric(w.effort,'/10')}`,`Molestias musculares: ${reportMetric(w.muscleDiscomfort,'/10')}`];
@@ -1513,7 +1734,8 @@ function renderGym(){
   return `<div class="exercise ${done?'exercise-completed':''}"><div class="exercisehead"><div><b>Ejercicio ${i+1} · ${esc(ex.name||'Sin nombre')}</b><div class="meta">${count}/${(ex.sets||[]).length} series reales anotadas</div></div><div class="row"><label class="exercise-done"><input type="checkbox" data-path="exercises.${i}.completed" ${done?'checked':''}> ${done?'✓ Hecho':'Marcar hecho'}</label><button class="small soft" data-action="copy-gym-ex" data-i="${i}" type="button">Copiar plan → real</button><button class="small danger" data-action="remove-exercise" data-i="${i}" type="button">Eliminar</button></div></div>
   <div class="grid3" style="margin-bottom:11px">${gymNamePicker(ex,i)}${field('Descanso entre series (s)',`exercises.${i}.restSec`,ex.restSec,'number','min="0" step="1"')}</div>
   ${profileHtml}
-  <div class="last-gym-load">${prev?`Última marca REAL anterior: <b>${fmtDate(prev.date)} · ${esc(previous)}</b> <button type="button" class="small" data-action="use-last-gym" data-i="${i}">Usar última marca como objetivo</button>`:'Aún no hay una marca real anterior para este ejercicio.'}</div>
+   ${f.reps&&f.kg?`<div class="gym-field-choices"><label><input type="checkbox" data-path="exercises.${i}.unilateral" ${ex.unilateral?'checked':''}> Ejercicio unilateral</label>${ex.unilateral?`<label><input type="checkbox" data-path="exercises.${i}.repsPerSide" ${ex.repsPerSide?'checked':''}> Repeticiones por pierna/brazo</label><label><input type="checkbox" data-path="exercises.${i}.weightPerSide" ${ex.weightPerSide?'checked':''}> Peso por lado / mancuerna (no total)</label>`:''}</div><div class="meta">Volumen real registrado: ${fmtN(gymRealVolume(ex),1)} kg·rep.${ex.unilateral?' Multiplicadores configurados según lados y peso individual.':''}</div>`:''}
+   <div class="last-gym-load">${prev?`Última marca REAL anterior: <b>${fmtDate(prev.date)} · ${esc(previous)}</b> <button type="button" class="small" data-action="use-last-gym" data-i="${i}">Usar última marca como objetivo</button>`:'Aún no hay una marca real anterior para este ejercicio.'}</div>
   <div class="table-scroll"><div class="sets gym-flex-sets" style="grid-template-columns:${grid};min-width:${minWidth}px">
    <div class="sethead" style="display:contents">${columns.map(([label])=>`<div class="columnname">${esc(label)}</div>`).join('')}<div class="columnname"></div></div>
    ${(ex.sets||[]).map((st,j)=>`<div class="setrow" style="display:contents"><div class="setnumber">${j+1}</div>${columns.slice(1).map(([label,key])=>`<input aria-label="${esc(label)} serie ${j+1}" type="number" min="0" ${key==='rir'?'max="10" step="1"':key.endsWith('Kg')?'step="0.5"':'step="1"'} data-path="exercises.${i}.sets.${j}.${key}" value="${esc(st[key]??'')}" placeholder="—">`).join('')}<button class="small icononly danger" aria-label="Eliminar serie ${j+1}" data-action="remove-set" data-i="${i}" data-j="${j}" type="button">×</button></div>`).join('')}
@@ -1523,7 +1745,7 @@ function renderGym(){
  }).join('');
  const progress=gymProgress(draft);
  return `<div class="inline-note"><b>Gimnasio · ${progress.done}/${progress.total} ejercicios hechos.</b> Elige el tipo de registro para cada ejercicio: los pogos y saltos no necesitan peso. Puedes añadir ejercicios propios y se conservarán en el catálogo al guardar. Una serie real ya se registra aunque las demás estén vacías. El RIR es opcional.</div><div class="progress" style="margin:12px 0 16px"><i style="width:${progress.total?Math.round(progress.done/progress.total*100):0}%"></i></div>
- ${b}<div class="row" style="margin-top:12px"><button class="soft" data-action="add-exercise" type="button">＋ Añadir ejercicio personalizado o del catálogo</button><button data-action="copy-gym-all" type="button">Copiar toda la planificación a resultados</button></div>`;
+ ${b}${gymComparisonHtml(draft)}<div class="row" style="margin-top:12px"><button class="soft" data-action="add-exercise" type="button">＋ Añadir ejercicio personalizado o del catálogo</button><button data-action="copy-gym-all" type="button">Copiar toda la planificación a resultados</button></div>`;
 }
 function renderRun(){const c=draft.cardio||{},intervals=draft.intervals||[];
  const secs=parseTime(c.duration),kms=num(c.distance),pace=(kms>0&&secs>0&&!durationEvidence(draft).underreported)?formatPaceKm(secs/kms):null;
@@ -1534,13 +1756,22 @@ function renderRun(){const c=draft.cardio||{},intervals=draft.intervals||[];
  const polarLapInfo=draft.polarSourceId?`<p class="help">Vueltas Polar disponibles: ${(draft.polarLaps||[]).length}. Solo se completan repeticiones cuando las vueltas coinciden de forma inequívoca. La FC por vuelta depende de los datos TCX. Si una vuelta incluye descansos, no se usará como tiempo real.</p><button type="button" class="small soft" data-action="review-polar-laps">Revisar tiempos automáticos dudosos</button>`:'';
  const zones=Object.entries(c.zoneMins||{Z1:null,Z2:null,Z3:null,Z4:null,Z5:null,Z6:null}).map(([z,v])=>field(z+' (min)','cardio.zoneMins.'+z,v,'number','min="0" step="0.1"')).join('');
  return `${paceBadge}${durationWarning}<div class="grid3">${field('Distancia prevista (km)','cardio.plannedDistance',c.plannedDistance,'number','min="0" step="0.01"')}${field('Ritmo objetivo (min/km)','cardio.plannedPace',c.plannedPace,'text')}${field('Distancia real (km)','cardio.distance',c.distance,'number','min="0" step="0.01"')}${field('Tiempo total (mm:ss o hh:mm:ss)','cardio.duration',c.duration,'text')}${field('FC media de sesión (ppm)','cardio.avgHr',c.avgHr,'number','min="0" max="240"')}${field('FC máxima de sesión (ppm)','cardio.maxHr',c.maxHr,'number','min="0" max="240"')}</div>
- <div class="borderline"></div><h3>Preparación y sensaciones</h3><div class="grid4">${field('Calentamiento (min)','warmupMin',draft.warmupMin,'number','min="0" max="180" step="0.5"')}${field('Vuelta a la calma (min)','cooldownMin',draft.cooldownMin,'number','min="0" max="180" step="0.5"')}<div class="help">RPE global: en Carga de sesión</div><div class="help">Molestias: en Carga de sesión</div></div>
+ <div class="card" style="margin-top:12px"><h3>Vinculación y conciliación de carrera</h3>
+ <div class="grid3">${selectField('Tipo de bloque','runSegmentKind',draft.runSegmentKind||'main',[['main','Sesión principal / series'],['warmup','Calentamiento separado'],['recovery','Recuperación separada'],['cooldown','Vuelta a la calma separada'],['other','Otro bloque']])}
+ ${selectField('Sesión principal a la que pertenece','runParentId',draft.runParentId||'',[['','Esta sesión es independiente'],...db.workouts.filter(x=>x.id!==draft.id&&x.type==='run'&&x.date===draft.date&&!x.runParentId).map(x=>[x.id,cleanWorkoutTitle(x.title)+' · '+(x.startClock||'sin hora')])])}
+ ${selectField('Qué incluye «Distancia real»','runDistanceScope',draft.runDistanceScope||'unclassified',[['unclassified','Sin especificar (no sumar solapamientos)'],['total','TOTAL de la sesión (incluye bloques)'],['additional','Adicional a las series y bloques']])}</div>
+ <div class="grid4">${field('Calentamiento · km reales','warmupDistanceKm',draft.warmupDistanceKm,'number','min="0" step="0.01"')}${field('Vuelta a la calma · km reales','cooldownDistanceKm',draft.cooldownDistanceKm,'number','min="0" step="0.01"')}${field('Desnivel positivo · m','ascentM',draft.ascentM,'number','min="0" step="1"')}${field('Series en reserva (0, 1, 2, 3+)','seriesReserve',draft.seriesReserve,'number','min="0" max="20" step="1"')}</div>
+ <div class="grid2"><div class="help">Deriva calculada exclusivamente desde las dos mitades y su FC, no a partir de HRV.</div><div class="help">Registra la deriva solo después de comprobar datos de pulso y ritmo de dos mitades comparables. Los valores ausentes no se estiman.</div></div>
+ <h4 style="margin-top:13px">Para rodajes Z2: dos mitades comparables (opcionales)</h4><div class="grid4">${field('Ritmo 1ª mitad (mm:ss/km)','z2FirstPace',draft.z2FirstPace,'text','placeholder="6:45"')}${field('FC media 1ª mitad','z2FirstHr',draft.z2FirstHr,'number','min="0" max="240"')}${field('Ritmo 2ª mitad (mm:ss/km)','z2SecondPace',draft.z2SecondPace,'text','placeholder="6:40"')}${field('FC media 2ª mitad','z2SecondHr',draft.z2SecondHr,'number','min="0" max="240"')}</div><div class="meta">Deriva aeróbica calculada: ${z2AerobicDrift(draft)===null?'Sin datos suficientes':fmtN(z2AerobicDrift(draft),1)+' %'}. No se usa un porcentaje introducido sin evidencia.</div>
+ <p class="help">Si la distancia de Polar es de toda la carrera, selecciona «TOTAL». Si el campo de distancia solo corresponde a un bloque distinto de las series, elige «Adicional». Vincula calentamientos externos a la principal; no se contarán como entrenamientos extra. No se suman objetivos previstos ni recuperaciones después de la última serie.</p></div>
+ ${originalRunTargetsHtml(draft)}${runSeriesSummaryHtml(draft)}${runChartHtml(draft)}
+ <div class="grid2" style="margin:12px 0">${field('RPE global (1–10)','effort',draft.effort,'number','min="1" max="10" step="1"')}${field('Duración real completa (mm:ss)','sessionDurationClockText',workoutMinutes(draft)>0?clockMinutesText(workoutMinutes(draft)):'','text','placeholder="30:00"')}</div><div class="borderline"></div><h3>Preparación y sensaciones</h3><div class="grid4">${field('Calentamiento (min)','warmupMin',draft.warmupMin,'number','min="0" max="180" step="0.5"')}${field('Vuelta a la calma (min)','cooldownMin',draft.cooldownMin,'number','min="0" max="180" step="0.5"')}<div class="help">RPE global: en Carga de sesión</div><div class="help">Molestias: en Carga de sesión</div></div>
  <div class="borderline"></div><div class="sectionhead"><h3>Series de carrera</h3><div class="row"><button type="button" class="soft small" data-action="add-interval">＋ Añadir serie</button><button type="button" class="small" data-action="run-3x6-example">Ejemplo: 3 × 6 min progresivas</button></div></div>
  <div class="run-mode-choice"><span class="help">Tipo de entrenamiento:</span><button type="button" class="${mode==='distance'?'primary':'small'}" data-action="run-mode-distance">Por distancia (400 m, 500 m…)</button><button type="button" class="${mode==='time'?'primary':'small'}" data-action="run-mode-time">Por tiempo (3 × 6 min…)</button></div>
  <p class="help">Ritmo real calculado a partir de metros y tiempo reales. Pulsaciones de cada serie y de la recuperación solo si Polar las entrega o si las anotas manualmente. ${mode==='time'?'Define duración y ritmo rápido/lento por cada bloque.':'Descansos orientativos por metros con opción Auto.'}</p>${polarLapInfo}
  ${intervals.length?intervals.map((iv,i)=>`<div class="interval-card-v39"><h4><span>${mode==='time'?'Bloque':'Serie'} ${i+1}</span><button type="button" class="danger small" data-action="remove-interval" data-i="${i}">Eliminar</button></h4>
  ${mode==='time'?`<div class="grid3">${field('Duración objetivo (mm:ss)',`intervals.${i}.plannedTime`,iv.plannedTime||'6:00','text','placeholder="6:00"')}${field('Ritmo rápido (/km)',`intervals.${i}.targetPaceFast`,iv.targetPaceFast||'5:25','text','placeholder="5:25"')}${field('Ritmo lento (/km)',`intervals.${i}.targetPaceSlow`,iv.targetPaceSlow||'5:40','text','placeholder="5:40"')}</div>`:`<div class="grid2">${field('Metros objetivo',`intervals.${i}.distance`,iv.distance,'number','min="0" step="1"')}${field('Tiempo objetivo',`intervals.${i}.plannedTime`,iv.plannedTime,'text','placeholder="1:48"')}</div>`}
- <div class="grid4">${field('Tiempo real',`intervals.${i}.actualTime`,iv.actualTime,'text','placeholder="6:03"')}${field('Metros reales',`intervals.${i}.actualDistance`,iv.actualDistance,'number','min="0" step="0.1"')}${i<intervals.length-1?`${field('Descanso previsto (s)',`intervals.${i}.restSec`,mode==='distance'&&autoRestEnabled(iv)?recommendedRestSec(iv.distance):iv.restSec,'number','min="0" max="1800" step="5"')}${field('Descanso REAL (s, opcional)',`intervals.${i}.actualRestSec`,iv.actualRestSec,'number','min="0" max="1800" step="1"')}${selectField('Tipo de recuperación',`intervals.${i}.recoveryType`,effectiveRecoveryType(iv),[['walk','Caminando'],['jog','Trotando'],['stop','Parado']])}`:'<div class="help">Última serie: sin descanso posterior entre repeticiones.</div>'}</div>
+ <div class="grid4">${field('Tiempo real',`intervals.${i}.actualTime`,iv.actualTime,'text','placeholder="6:03"')}${field('Metros reales',`intervals.${i}.actualDistance`,iv.actualDistance,'number','min="0" step="0.1"')}${i<intervals.length-1?`${field('Descanso previsto (s)',`intervals.${i}.restSec`,mode==='distance'&&autoRestEnabled(iv)?recommendedRestSec(iv.distance):iv.restSec,'number','min="0" max="1800" step="5"')}${field('Descanso REAL (s, opcional)',`intervals.${i}.actualRestSec`,iv.actualRestSec,'number','min="0" max="1800" step="1"')}${field('Distancia recuperación REAL (m)',`intervals.${i}.actualRestDistanceM`,iv.actualRestDistanceM,'number','min="0" step="1"')}${selectField('Tipo de recuperación',`intervals.${i}.recoveryType`,effectiveRecoveryType(iv),[['walk','Caminando'],['jog','Trotando'],['stop','Parado']])}`:'<div class="help">Última serie: sin descanso posterior entre repeticiones.</div>'}</div>
  ${mode==='distance'&&i<intervals.length-1?`<label class="rest-auto-check" style="margin-bottom:12px"><input type="checkbox" data-path="intervals.${i}.restAuto" ${autoRestEnabled(iv)?'checked':''}> Descanso automático según metros</label>`:''}
  <div class="grid4">${field('FC media serie (ppm)',`intervals.${i}.avgHr`,iv.avgHr,'number','min="0" max="240"')}${field('FC máxima serie (ppm)',`intervals.${i}.maxHr`,iv.maxHr,'number','min="0" max="240"')}${i<intervals.length-1?field('FC fin recuperación (ppm)',`intervals.${i}.recoveryEndHr`,iv.recoveryEndHr,'number','min="0" max="240"'):'<div class="help">FC final sin recuperación posterior.</div>'}${field('RPE serie (1–10)',`intervals.${i}.rpe`,iv.rpe,'number','min="1" max="10"')}</div>
  <p class="help">Ritmo real: <b>${intervalRealPace(iv)||'Pendiente de datos'}</b>${mode==='time'?` · Objetivo: ${esc(timeIntervalPaceBand(iv))}/km`:''}${iv.polarSuspect?' · ⚠ Revisa parcial: Polar pudo incluir recuperación':iv.polarLap?' · Parcial compatible de Polar':''}</p></div>`).join(''):'<div class="help">No hay intervalos todavía. Añádelos o utiliza el ejemplo de 3 × 6 minutos.</div>'}
@@ -1578,7 +1809,7 @@ function renderLeisure(){
 function renderTest(){return `<div class="inline-note">Guarda los resultados de tus pruebas de acceso. En agilidad escribe segundos (por ejemplo <b>14,6</b>); para 2 km, plancha y 50 m usa formato <b>mm:ss</b>.</div><div class="grid2" style="margin-top:14px">${field('2 km (mm:ss)','tests.run2k',draft.tests?.run2k,'text','placeholder="9:33"')}${field('Flexiones (repeticiones)','tests.pushups',draft.tests?.pushups,'number','min="0" step="1"')}${field('Plancha frontal (mm:ss)','tests.plank',draft.tests?.plank,'text','placeholder="1:13"')}${field('Circuito agilidad (segundos)','tests.agility',draft.tests?.agility,'text','placeholder="14,0"')}${field('Natación 50 m (mm:ss)','tests.swim50',draft.tests?.swim50,'text','placeholder="0:58"')}</div>`;}
 function openModal(body,mode='workout',wide=true){modalMode=mode;const c=$('modalContent');c.className='dialog'+(wide?' wide':'');c.innerHTML=body;$('modal').classList.add('open');document.body.style.overflow='hidden';}
 function closeModal(){modalMode=null;draft=null;editingMeso=null;editingPolar=null;editingBody=null;$('modal').classList.remove('open');$('modalContent').innerHTML='';document.body.style.overflow='';}
-function openWorkout(workoutId){let w=db.workouts.find(x=>x.id===workoutId);if(!w)return toast('No se ha encontrado la sesión.',true);draft=clone(w);renderWorkoutModal();}
+function openWorkout(workoutId){let w=db.workouts.find(x=>x.id===workoutId);if(!w)return toast('No se ha encontrado la sesión.',true);draft=clone(w);preserveRunTargets(draft);renderWorkoutModal();}
 function newOnDate(date=today(),type='gym'){draft=newWorkout(date,type,mesoByDate(date)?.id||null);renderWorkoutModal();}
 function renderWorkoutModal(){
  if(!draft)return;const old=$('modalContent')?.querySelector('.dialogbody'),sy=old?.scrollTop||0;
@@ -1605,6 +1836,7 @@ function handleFormChange(el){
  if(!el.dataset.path)return;
  if(modalMode==='workout'&&!draft||modalMode==='meso'&&!editingMeso||modalMode==='polar'&&!editingPolar||modalMode==='body'&&!editingBody)return;
  let path=el.dataset.path;let value=el.type==='checkbox'?el.checked:el.type==='number'?num(el.value):el.value;
+ if(modalMode==='workout'&&['effort','sessionDurationClockText'].includes(path)){document.querySelectorAll('#modalContent [data-path="'+path+'"]').forEach(peer=>{if(peer!==el)peer.value=el.value;});}
  if(modalMode==='workout'){
   if(path==='type'&&value!==draft.type){
    const old=clone(draft),replacing=value==='other'&&old.type!=='other'&&!old.polarSourceId;
@@ -1658,12 +1890,13 @@ function ensureValid(w){
  if(num(w.effort)!==null&&(num(w.effort)<1||num(w.effort)>10))return 'RPE global: de 1 a 10.';
  if(num(w.muscleDiscomfort)!==null&&(num(w.muscleDiscomfort)<0||num(w.muscleDiscomfort)>10))return 'Molestias: de 0 a 10.';
  if(num(w.recoveryDays)!==null&&(num(w.recoveryDays)<0||num(w.recoveryDays)>365))return 'Días de recuperación: entre 0 y 365.';if(!/^\d{4}-\d{2}-\d{2}$/.test(w.date)||!Number.isFinite(asDate(w.date).getTime()))return 'Fecha no válida';
- if(w.type==='gym'){for(const e of w.exercises||[]){if(!e.name?.trim())return 'Cada ejercicio de gimnasio necesita nombre.';for(const s of e.sets||[])for(const k of ['plannedKg','plannedReps','actualKg','actualReps','rir'])if(s[k]!=null&&s[k]<0)return 'No se permiten pesos o repeticiones negativos.';}}
+ if(w.type==='run'&&w.runParentId){const parent=db.workouts.find(x=>x.id===w.runParentId);if(!parent||parent.type!=='run'||parent.id===w.id||parent.date!==w.date||parent.runParentId)return 'Selecciona una sesión principal de carrera válida en el mismo día.';}
+  if(w.type==='gym'){for(const e of w.exercises||[]){if(!e.name?.trim())return 'Cada ejercicio de gimnasio necesita nombre.';for(const s of e.sets||[])for(const k of ['plannedKg','plannedReps','actualKg','actualReps','rir'])if(s[k]!=null&&s[k]<0)return 'No se permiten pesos o repeticiones negativos.';}}
  if(w.type==='run'){if(num(w.muscleDiscomfort)!==null&&(w.muscleDiscomfort<0||w.muscleDiscomfort>10))return 'Molestias: introduce un valor de 0 a 10.';for(const it of w.intervals||[]){if(intervalTimed(it)){if(parseTime(it.plannedTime)<=0||!paceSeconds(it.targetPaceFast)||!paceSeconds(it.targetPaceSlow)||paceSeconds(it.targetPaceFast)>paceSeconds(it.targetPaceSlow))return 'Revisa la duración y el rango de ritmos del bloque.';}for(const k of ['avgHr','maxHr','recoveryEndHr']){const v=num(it[k]);if(v!==null&&(v<0||v>240))return 'Las pulsaciones por serie deben estar entre 0 y 240.';}if(num(it.rpe)!==null&&(it.rpe<1||it.rpe>10))return 'RPE por serie: 1 a 10.';}}
  if(w.type==='swim'){for(const d of w.drills||[]){if(nz(d.distanceActual)<0||nz(d.distancePlan)<0)return 'La distancia de piscina no puede ser negativa.';}}
  return null;}
 function saveWorkout(completed){
- if(!draft)return;applyAutomaticSessionDuration(draft);const err=ensureValid(draft);if(err)return toast(err,true);
+ if(!draft)return;preserveRunTargets(draft);applyAutomaticSessionDuration(draft);const err=ensureValid(draft);if(err)return toast(err,true);
  draft.mesoId=mesoByDate(draft.date)?.id||null;
  if(draft.type==='gym'){
   const p=gymProgress(draft);
@@ -2345,6 +2578,7 @@ document.addEventListener('click',e=>{
  case 'reset-all':if(confirm('¿Restablecer todos los mesociclos y borrar TODAS tus marcas guardadas?'))if(confirm('Última confirmación: perderás lo que no hayas exportado. ¿Continuar?')){db=initialDB();selectedMeso=db.mesocycles[0].id;selectedWeek=0;persist();setTab('panel');toast('Plantilla restaurada.')}break;
  }
 });
+addSuppliedOctoberTest();
 render();
 initCloud();
 if(!cloudConfigured()&&repairLegacyGymPlans()){persist();render();}
