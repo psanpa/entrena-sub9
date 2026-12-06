@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.21 · Análisis de ritmo, desnivel y FC por kilómetro</title>
+<title>ENTRENA SUB9 v3.22 · Desnivel por kilómetro desde GPX/TCX</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -746,8 +746,131 @@ function kmSplitRow(row,i){return {
  index:i+1,distanceKm:kmSplitDistance(row),duration:kmSplitSeconds(row),pace:kmSplitPace(row),
  avgHr:kmSplitNumber(row,'avgHr'),maxHr:kmSplitNumber(row,'maxHr'),
  ascentM:kmSplitNumber(row,'ascentM'),descentM:kmSplitNumber(row,'descentM'),
- netGrade:kmSplitNetGrade(row),source:row.source==='polar'?'Polar':'Manual',notes:String(row.notes||'').trim()
+ netGrade:kmSplitNetGrade(row),source:String(row.source||'').startsWith('polar-')?'Polar '+String(row.source).slice(6).toUpperCase():row.source==='polar'?'Polar':'Manual',notes:String(row.notes||'').trim()
  };}
+/* v3.22: lectura LOCAL de TCX/GPX exportados desde Polar Flow.
+   No se sube el archivo a ningún servidor; solo se conservan los parciales
+   resultantes dentro del entrenamiento ya guardado. */
+function routeXmlNodes(parent,local){
+ return [...parent.getElementsByTagName('*')].filter(n=>n.localName===local);
+}
+function routeXmlText(node,local){
+ const found=routeXmlNodes(node,local)[0];return found?String(found.textContent||'').trim():'';
+}
+function routeXmlNumber(node,local){return num(routeXmlText(node,local));}
+function routeHaversine(a,b){
+ if([a.lat,a.lon,b.lat,b.lon].some(v=>v===null))return null;
+ const toRad=Math.PI/180,R=6371008.8,dp=(b.lat-a.lat)*toRad,dl=(b.lon-a.lon)*toRad;
+ const h=Math.sin(dp/2)**2+Math.cos(a.lat*toRad)*Math.cos(b.lat*toRad)*Math.sin(dl/2)**2;
+ return R*2*Math.atan2(Math.sqrt(h),Math.sqrt(Math.max(0,1-h)));
+}
+function routeExtractTrackpoints(xml){
+ const doc=new DOMParser().parseFromString(xml,'application/xml');
+ if(doc.querySelector('parsererror'))throw Error('El archivo XML está dañado o tiene un formato no válido.');
+ const tcx=routeXmlNodes(doc,'Trackpoint'),gpx=routeXmlNodes(doc,'trkpt');
+ const items=tcx.length?tcx:gpx,format=tcx.length?'TCX':gpx.length?'GPX':null;
+ if(!format)throw Error('El archivo no contiene puntos de recorrido GPX o TCX.');
+ if(items.length>180000)throw Error('El archivo tiene demasiados puntos de recorrido.');
+ const raw=[];let prev=null,distance=0,firstNative=null,hasNative=false;
+ for(const el of items){
+  const lat=el.localName==='trkpt'?num(el.getAttribute('lat')):routeXmlNumber(el,'LatitudeDegrees');
+  const lon=el.localName==='trkpt'?num(el.getAttribute('lon')):routeXmlNumber(el,'LongitudeDegrees');
+  const elevation=el.localName==='trkpt'?routeXmlNumber(el,'ele'):routeXmlNumber(el,'AltitudeMeters');
+  const native=el.localName==='Trackpoint'?routeXmlNumber(el,'DistanceMeters'):null;
+  const clock=Date.parse(routeXmlText(el,'Time')||routeXmlText(el,'time'));
+  const heart=el.localName==='Trackpoint'?routeXmlNumber(el,'Value'):routeXmlNumber(el,'hr');
+  const point={lat,lon,elevation,heart:heart!==null&&heart>=30&&heart<=240?heart:null,time:Number.isFinite(clock)?clock:null};
+  if(native!==null&&native>=0){
+   if(firstNative===null)firstNative=native;
+   const nd=Math.max(0,native-firstNative);
+   if(nd>=distance-5){distance=Math.max(distance,nd);hasNative=true;}
+  }else if(prev){
+   const gap=routeHaversine(prev,point);
+   if(gap!==null&&gap<=500)distance+=gap;
+  }
+  point.distance=distance;
+  if(!prev||point.distance>prev.distance||point.time!==prev.time)raw.push(point);
+  prev=point;
+ }
+ const total=raw.length?raw[raw.length-1].distance:0;
+ if(raw.length<10||total<200)throw Error('No hay suficientes puntos con distancia para calcular parciales.');
+ const countElev=raw.filter(p=>p.elevation!==null&&p.elevation>-1000&&p.elevation<9000).length;
+ if(countElev<Math.max(4,Math.min(10,raw.length*.1)))throw Error('El archivo no contiene altitudes suficientes. Exporta una carrera con GPS desde Polar Flow.');
+ return {raw,total,format,countElev,hasNative,date:raw.find(x=>x.time!==null)?.time||null};
+}
+function routeKmRows(track){
+ const raw=track.raw,total=track.total;
+ // Muestreo por distancia a 25 m; suavizado de altitud a ~125 m,
+ // para evitar contar cada oscilación del GPS como una nueva cuesta.
+ const sampleAt=d=>{
+  let lo=0,hi=raw.length-1;
+  while(lo<hi){const mid=Math.floor((lo+hi)/2);if(raw[mid].distance<d)lo=mid+1;else hi=mid;}
+  const b=raw[lo],a=raw[Math.max(0,lo-1)],f=b.distance>a.distance?Math.max(0,Math.min(1,(d-a.distance)/(b.distance-a.distance))):0;
+  const lerp=(key)=>a[key]!==null&&b[key]!==null?a[key]+(b[key]-a[key])*f:a[key]??b[key];
+  return {d,elevation:lerp('elevation'),time:lerp('time'),heart:lerp('heart')};
+ };
+ const samples=[];
+ for(let d=0;d<total;d+=25)samples.push(sampleAt(d));
+ samples.push(sampleAt(total));
+ const smoothed=samples.map((p,i)=>{
+  const nearby=samples.slice(Math.max(0,i-2),Math.min(samples.length,i+3)).map(x=>x.elevation).filter(v=>v!==null);
+  return {...p,alt:nearby.length>=2?nearby.reduce((s,x)=>s+x,0)/nearby.length:p.elevation};
+ });
+ const rows=[],count=Math.ceil(total/1000);
+ if(count>150)throw Error('Recorrido inesperadamente largo.');
+ for(let k=0;k<count;k++){
+  const start=k*1000,end=Math.min(total,(k+1)*1000),distance=end-start;
+  if(distance<30)continue;
+  const segment=smoothed.filter(p=>p.d>=start-0.01&&p.d<=end+0.01);
+  if(segment[0]?.d>start+0.01)segment.unshift({...sampleAt(start),alt:sampleAt(start).elevation});
+  if(segment[segment.length-1]?.d<end-0.01)segment.push({...sampleAt(end),alt:sampleAt(end).elevation});
+  let up=0,down=0,pairs=0;
+  for(let i=1;i<segment.length;i++){
+   const a=segment[i-1].alt,b=segment[i].alt;
+   if(a===null||b===null)continue;
+   const delta=b-a;
+   // La oscilación pequeña de altitud no se interpreta como ascenso real.
+   if(delta>=.25)up+=delta;else if(delta<=-.25)down-=delta;
+   pairs++;
+  }
+  const elevated=pairs>=Math.max(2,Math.floor(segment.length*.35));
+  const a=sampleAt(start),b=sampleAt(end),dt=a.time!==null&&b.time!==null?(b.time-a.time)/1000:null;
+  const values=raw.filter(p=>p.distance>=start&&p.distance<=end&&p.heart!==null).map(x=>x.heart);
+  const avgHr=values.length>=2?Math.round(values.reduce((s,v)=>s+v,0)/values.length):null;
+  const maxHr=values.length>=2?Math.max(...values):null;
+  rows.push({distanceKm:Math.round(distance)/1000,duration:dt!==null&&dt>0&&dt<3600?timeFmt(dt):'',avgHr,maxHr,
+   ascentM:elevated?Math.round(up*10)/10:null,descentM:elevated?Math.round(down*10)/10:null,
+   source:'polar-'+track.format.toLowerCase(),notes:'Desnivel aproximado desde altitud del recorrido; suavizado ~125 m'});
+ }
+ return rows;
+}
+async function importPolarRouteFile(file){
+ if(!file||!draft||draft.type!=='run')return;
+ if(file.size>15*1024*1024)return toast('Archivo demasiado grande (máximo 15 MB).',true);
+ if(!/\.(gpx|tcx)$/i.test(file.name))return toast('Utiliza un archivo .gpx o .tcx exportado desde Polar Flow.',true);
+ try{
+  const track=routeExtractTrackpoints(await file.text());
+  const km=track.total/1000,current=num(draft.cardio?.distance),date=track.date?dateKey(new Date(track.date)):null;
+  if(date&&Math.abs(diffDays(date,draft.date))>1)throw Error('El archivo corresponde a '+date+' y la sesión a '+draft.date+'. Abre la carrera correcta.');
+  if(current>0&&Math.abs(km-current)>Math.max(.3,current*.12))throw Error('La distancia del archivo ('+fmtN(km,2)+' km) no coincide con esta sesión ('+fmtN(current,2)+' km). Comprueba la carrera antes de importar.');
+  const generated=routeKmRows(track),existing=Array.isArray(draft.kmSplits)?draft.kmSplits:[];
+  if(!generated.length)throw Error('No se pudieron calcular parciales kilométricos.');
+  if(existing.length&&!confirm('Hay '+existing.length+' parciales guardados. Se conservarán los valores reales que el archivo no contenga y se completará el desnivel desde la ruta. ¿Continuar?'))return;
+  const merged=generated.map((row,i)=>{
+   const old=existing[i];if(!old||Math.abs((num(old.distanceKm)||0)-row.distanceKm)>.1)return row;
+   return {...row,duration:old.duration||row.duration||'',avgHr:num(old.avgHr)??row.avgHr,maxHr:num(old.maxHr)??row.maxHr,
+    ascentM:num(old.ascentM)??row.ascentM,descentM:num(old.descentM)??row.descentM,
+    notes:[row.notes,old.notes].filter(Boolean).join(' · ')};
+  });
+  draft.kmSplits=merged;
+  const gain=merged.every(r=>num(r.ascentM)!==null)?merged.reduce((s,r)=>s+num(r.ascentM),0):null;
+  if(gain!==null&&num(draft.ascentM)===null)draft.ascentM=Math.round(gain*10)/10;
+  draft.routeImportInfo={fileType:track.format,importedAt:new Date().toISOString(),km:Math.round(km*100)/100,
+    altitudeSource:'GPS/archivo, valor aproximado',sourceFile:file.name.slice(0,100)};
+  renderWorkoutModal();
+  toast('Desnivel calculado para '+merged.length+' parciales. Pulsa «Guardar cambios» para conservarlo en el HTML y los PDF.');
+ }catch(err){console.error('Importación del recorrido',err);toast('No se ha podido importar: '+err.message,true)}
+}
 function polarKmSplits(w){
  const laps=Array.isArray(w?.polarLaps)?w.polarLaps:[],totalKm=num(w?.cardio?.distance);
  if(laps.length<2)return [];
@@ -800,12 +923,15 @@ function kmSplitsCharts(w){const rows=runKmSplits(w);if(!rows.length)return '';
 }
 function kmSplitsReadOnly(w){const ss=kmSplitSummary(w);if(!ss.rows.length)return '';
  return `<div class="card" style="margin-top:15px"><div class="sectionhead"><div><h2>Ritmo, pulsaciones y pendientes por kilómetro</h2><div class="sub">${esc(fmtDate(w.date))} · ${esc(cleanWorkoutTitle(w.title))}</div></div><button class="small soft" data-action="edit-workout" data-id="${esc(w.id)}">Editar parciales</button></div>
- ${kmSplitsTable(w)}<div class="grid3" style="margin:12px 0">${[['Km con ritmo registrado',ss.paceCount+'/'+ss.rows.length],['FC media documentada',ss.hrCount+'/'+ss.rows.length],['Pendiente neta disponible',ss.terrainCount+'/'+ss.rows.length]].map(([label,value])=>`<div class="card stat"><div class="k-label">${label}</div><div class="k-value" style="font-size:19px">${value}</div></div>`).join('')}</div>${kmSplitsCharts(w)}
+ ${ss.terrainCount===0?'<div class="inline-note">Desnivel no disponible en las vueltas sincronizadas. Abre «Editar parciales» e importa el GPX o TCX de Polar Flow para recuperarlo cuando la ruta contenga altitud.</div>':''}${kmSplitsTable(w)}<div class="grid3" style="margin:12px 0">${[['Km con ritmo registrado',ss.paceCount+'/'+ss.rows.length],['FC media documentada',ss.hrCount+'/'+ss.rows.length],['Pendiente neta disponible',ss.terrainCount+'/'+ss.rows.length]].map(([label,value])=>`<div class="card stat"><div class="k-label">${label}</div><div class="k-value" style="font-size:19px">${value}</div></div>`).join('')}</div>${kmSplitsCharts(w)}
+ ${num(w.ascentM)!==null?`<p class="help"><b>Desnivel positivo total registrado:</b> ${fmtN(w.ascentM,1)} m. No equivale al desnivel por kilómetro.</p>`:''}
  <p class="help">La pendiente neta es (desnivel positivo − desnivel negativo) / distancia × 100. Un kilómetro con subida y bajada puede mostrar 0 % aunque tenga cuestas. Para comparar la Z2, considera el desnivel positivo y negativo, el pulso, el calor y la fatiga. Los parciales son descriptivos y no se suman de nuevo a la distancia total.</p></div>`;
 }
 function kmSplitsEditor(w){if(w.type!=='run')return '';
  const actual=Array.isArray(w.kmSplits)?w.kmSplits:[],auto=polarKmSplits(w),rows=actual.length?actual:auto;
  return `<div class="card" style="margin:14px 0"><div class="sectionhead"><div><h3>Parciales por kilómetro · Z2 y tiradas largas</h3><div class="sub">Ritmo, pulso, desnivel positivo/negativo y pendiente neta, tanto para Z2 como para cualquier otra carrera.</div></div></div>
+ <div class="inline-note" style="margin:8px 0"><b>¿Falta el desnivel?</b> Las vueltas sincronizadas de Polar pueden incluir ritmo y pulsaciones, pero no la altitud. Desde Polar Flow (web), abre esa carrera, expórtala como <b>GPX o TCX</b> y cárgala aquí. Se calcula un desnivel <b>orientativo por kilómetro</b>, sin modificar la distancia total ni subir el archivo a servidores externos.</div>
+ <div class="row" style="margin:10px 0"><label class="small soft" style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;margin:0;padding:9px 12px;border:1px solid #396b63;border-radius:9px;color:#a8f3da">↥ Importar desnivel desde GPX/TCX<input id="polarRouteFile" type="file" accept=".tcx,.gpx,application/gpx+xml,application/vnd.garmin.tcx+xml" style="display:none"></label></div>
  <div class="row" style="margin:10px 0"><button type="button" class="small soft" data-action="add-km-split">＋ Añadir km</button><button type="button" class="small" data-action="prepare-km-splits">Crear filas según distancia</button>${auto.length?`<button type="button" class="small" data-action="import-polar-km">${actual.length?'Revisar / importar vueltas Polar':'Editar vueltas Polar'}</button>`:''}</div>
  ${rows.length?`<div class="table-scroll"><table class="real-sets-table km-split-editor"><thead><tr><th>Km</th><th>Distancia (km)</th><th>Tiempo real</th><th>FC media</th><th>FC máx.</th><th>Desnivel + m</th><th>Desnivel − m</th><th>Pendiente neta</th><th>Eliminar</th></tr></thead><tbody>${rows.map((r,i)=>{const grade=kmSplitNetGrade(r);return `<tr><td><b>${i+1}</b></td><td>${field('',`kmSplits.${i}.distanceKm`,r.distanceKm,'number','min="0.01" max="2" step="0.01"')}</td><td>${field('',`kmSplits.${i}.duration`,r.duration,'text','placeholder="6:45"')}</td><td>${field('',`kmSplits.${i}.avgHr`,r.avgHr,'number','min="30" max="240" step="1"')}</td><td>${field('',`kmSplits.${i}.maxHr`,r.maxHr,'number','min="30" max="240" step="1"')}</td><td>${field('',`kmSplits.${i}.ascentM`,r.ascentM,'number','min="0" max="3000" step="0.1"')}</td><td>${field('',`kmSplits.${i}.descentM`,r.descentM,'number','min="0" max="3000" step="0.1"')}</td><td>${grade===null?'—':(grade>=0?'+':'')+fmtN(grade,1)+' %'}</td><td><button type="button" class="small danger" data-action="remove-km-split" data-i="${i}">×</button></td></tr>`;}).join('')}</tbody></table></div>
  <p class="help">${actual.length?'Parciales editables guardados en esta sesión.':auto.length?'Vista previa de vueltas de aproximadamente 1 km detectadas en Polar. Pulsa «Editar vueltas Polar» para crear una copia editable y guardarla.':'Introduce únicamente datos medidos; puedes dejar en blanco el tiempo, las pulsaciones o el desnivel.'} Guarda los cambios de la sesión para conservarlos.</p>`:'<p class="help">No hay datos por kilómetro todavía. Añade filas manualmente o utiliza «Crear filas según distancia» para preparar campos vacíos.</p>'}
@@ -1765,13 +1891,15 @@ function exportReportPdf(scope){
    if(w.type==='run'){
      const rs=runSessionSummary(w);items.push({kind:'item',text:'Resumen carrera: '+rs.performed+'/'+rs.planned+' series, '+(rs.km===null?'distancia sin registrar':fmtN(rs.km,3)+' km calculados')+', '+(rs.workSec?timeFmt(rs.workSec):'s/d')+' trabajo, '+(rs.restSec?timeFmt(rs.restSec):'s/d')+' recuperación entre repeticiones, '+(rs.totalSec?timeFmt(rs.totalSec):'s/d')+' duración completa.'});
      if(rs.ambiguous)items.push({kind:'warn',text:'DISTANCIA POR REVISAR: dato global y bloques posiblemente solapados; comprueba el alcance para el total.'});
-    const kmrows=runKmSplits(w);if(kmrows.length){
+      if(num(w.ascentM)!==null)items.push({kind:'item',text:'Desnivel positivo total de la sesión: '+fmtN(w.ascentM,1)+' m. Dato global; no se reparte automáticamente entre kilómetros.'});
+    const kmrows=runKmSplits(w);if(!kmrows.length&&/(z2|rodaje|tirada|distancia|continua)/i.test(String(w.title||''))){items.push({kind:'item',text:'DESNIVEL POR KM: no disponible. Las vueltas sincronizadas de Polar no aportan altitud suficiente; importar GPX/TCX desde la edición de la carrera.'});}if(kmrows.length){
       const pdfkm=kmrows.map(r=>({label:String(r.index)+(r.distanceKm<.99?' ('+fmtN(r.distanceKm,2)+'km)':''),
         pace:r.pace===null?'s/d':timeFmt(r.pace),avgHr:r.avgHr===null?'s/d':fmtN(r.avgHr,0),maxHr:r.maxHr===null?'s/d':fmtN(r.maxHr,0),
         ascent:r.ascentM===null?'s/d':fmtN(r.ascentM,0),descent:r.descentM===null?'s/d':fmtN(r.descentM,0),grade:r.netGrade===null?'s/d':(r.netGrade>0?'+':'')+fmtN(r.netGrade,1),source:r.source,
         paceN:r.pace===null?null:r.pace/60,hrN:r.avgHr,gradeN:r.netGrade}));
       items.push({kind:'section',text:'Parciales por kilometro - ritmo, pulso y terreno'});
-      items.push({kind:'km-table',rows:pdfkm});
+      if(!kmrows.some(r=>r.ascentM!==null&&r.descentM!==null))items.push({kind:'warn',text:'DESNIVEL NO DISPONIBLE: Polar no aportó subida/bajada por km. Exporta esta carrera desde Polar Flow en GPX/TCX, impórtala en la sesión y vuelve a generar el informe.'});
+       items.push({kind:'km-table',rows:pdfkm});
       items.push({kind:'km-chart',rows:pdfkm});
       items.push({kind:'item',text:'Pendiente neta = (D+ - D-) / distancia x 100. No equivale a la pendiente instantanea ni al perfil GPS. Los parciales no se suman otra vez al kilometraje total.'});
     }
@@ -2437,6 +2565,8 @@ function polarFillMissing(w,p){
   if(w.type==='swim')w.polarDistanceSource=p.distanceSource||'polar';changed=true;
  }
  for(const field of ['avgHr','maxHr','calories'])if(num(c[field])===null&&num(p[field])!==null){c[field]=p[field];changed=true;}
+ const incomingAscent=['ascentM','ascentMeters','elevationGainM','elevationGainMeters'].map(k=>num(p[k])).find(v=>v!==null&&v>=0);
+ if(num(w.ascentM)===null&&incomingAscent!==undefined){w.ascentM=incomingAscent;changed=true;}
  c.zoneMins??={};for(const [z,v] of Object.entries(p.zoneMins||{})){
   if(/^Z[1-6]$/.test(z)&&num(v)!==null&&num(c.zoneMins[z])===null){c.zoneMins[z]=v;changed=true;}
  }
@@ -2518,6 +2648,7 @@ function polarMerge(data){
   w.cardio=w.cardio||{};
   if(p.durationSec>0){let seconds=Math.round(p.durationSec);w.cardio.duration=seconds>=3600?`${Math.floor(seconds/3600)}:${String(Math.floor(seconds%3600/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`:`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;}
   if(p.distanceMeters>0){w.cardio.distance=t==='swim'?Math.round(p.distanceMeters):Math.round(p.distanceMeters/1000*1000)/1000;if(t==='swim')w.polarDistanceSource=p.distanceSource||'polar';}
+  const importedAscent=['ascentM','ascentMeters','elevationGainM','elevationGainMeters'].map(k=>num(p[k])).find(v=>v!==null&&v>=0);if(num(w.ascentM)===null&&importedAscent!==undefined)w.ascentM=importedAscent;
   if(p.avgHr!=null)w.cardio.avgHr=p.avgHr;
   if(p.maxHr!=null)w.cardio.maxHr=p.maxHr;
   if(p.calories!=null)w.cardio.calories=p.calories;
@@ -2594,6 +2725,7 @@ document.addEventListener('change',e=>{
  if(el.id==='bodyMetric'){bodyMetric=el.value;render()}
  if(el.id==='legacyImport'){importLegacyFile(el.files?.[0]);el.value=''}
  if(el.id==='jsonImport'){importJson(el.files?.[0]);el.value=''}
+ if(el.id==='polarRouteFile'){importPolarRouteFile(el.files?.[0]);el.value=''}
 });
 document.addEventListener('click',e=>{
  const el=e.target.closest('button');if(!el)return;
