@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.22 · Desnivel por kilómetro desde GPX/TCX</title>
+<title>ENTRENA SUB9 v3.23 · Actividades Polar y podio de marcas</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -86,6 +86,18 @@
  #main .two, #main .three, #main .grid2, #main .grid3 { min-width:0; }
  #main .two > *, #main .three > *, #main .grid2 > *, #main .grid3 > * { min-width:0; }
 }
+</style>
+<style>
+.rank-dots{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;margin-left:4px;flex-shrink:0}
+.rank-dot{display:inline-block;width:11px;height:11px;min-width:11px;border-radius:50%;border:1px solid rgba(255,255,255,.55);box-shadow:0 0 0 1px rgba(0,0,0,.2);vertical-align:middle}
+.rank-gold{background:linear-gradient(135deg,#fff1ad,#e6a51a 70%,#b77a07)}
+.rank-silver{background:linear-gradient(135deg,#ffffff,#bbc8d3 65%,#8a98a6)}
+.rank-bronze{background:linear-gradient(135deg,#fbd0ae,#c57543 65%,#9a4f2c)}
+.rank-more{font-size:10px;color:#b5cbd6}
+.daytop{flex-wrap:wrap;gap:5px}
+.daytop>.rank-dots{margin-left:auto}
+.task-day-row .rank-dots{padding:0 2px}
+@media(max-width:600px){.rank-dot{width:9px;height:9px;min-width:9px}.rank-dots{gap:3px}}
 </style>
 </head>
 <body>
@@ -384,6 +396,20 @@ const typeOrder=t=>{const k=['swim','gym','run','walk','padel','test','other'].i
 const typeLabel=t=>({gym:'Gimnasio',run:'Carrera',swim:'Natación',walk:'Caminata',padel:'Pádel',test:'Pruebas físicas',other:'Otro / recuperación'})[t]||t;
 const typeIcon=t=>({gym:'🏋',run:'🏃',swim:'🏊',walk:'🚶',padel:'🎾',test:'🎯',other:'🌿'})[t]||'•';
 
+// v3.23: ninguna sesión deportiva importada se interpreta como descanso.
+function polarImportType(p){return ['run','swim','walk','padel'].includes(p?.kind)?p.kind:'other';}
+function polarSportName(sport){
+ const s=String(sport||'OTHER').toUpperCase();
+ const known={GROUP_EXERCISE:'Actividad en grupo',GROUP_FITNESS:'Actividad en grupo',GROUP_EXERCISE_CLASS:'Actividad en grupo',DANCE:'Baile',DANCING:'Baile',ZUMBA:'Zumba',AEROBICS:'Aeróbic',FITNESS_DANCING:'Baile fitness',YOGA:'Yoga',PILATES:'Pilates',SPINNING:'Ciclismo indoor',INDOOR_CYCLING:'Ciclismo indoor',CYCLING:'Ciclismo',MOUNTAIN_BIKING:'BTT',ELLIPTICAL:'Elíptica',ROWING:'Remo',STRENGTH_TRAINING:'Fuerza (reloj)',WEIGHT_TRAINING:'Fuerza (reloj)',CIRCUIT_TRAINING:'Circuito (reloj)',OTHER:'Otra actividad deportiva'};
+ return known[s]||s.replace(/_/g,' ').toLocaleLowerCase('es').replace(/^./,ch=>ch.toLocaleUpperCase('es'));
+}
+function activityIcon(w){if(w?.polarSourceId&&w.type==='other'){
+ const s=String(w.polarSport||'').toUpperCase();return /GROUP|DANC|ZUMBA|AEROB/.test(s)?'💃':/YOGA|PILATES/.test(s)?'🧘':/CYCL|BIKE|SPINN/.test(s)?'🚴':/STRENGTH|WEIGHT|CIRCUIT/.test(s)?'🏋':'🎽';
+ }return typeIcon(w?.type);
+}
+function actualActivityName(w){return w?.polarSourceId&&w.type==='other'?polarSportName(w.polarSport):typeLabel(w?.type);}
+
+
 // Estado de las tareas. Un registro de Polar completa la sesión de natación o carrera;
 // el gimnasio conserva una casilla por ejercicio sin obligar a rellenar kilos.
 // Una serie cuenta como registrada con repeticiones/segundos REALES positivos. El RIR es opcional.
@@ -545,7 +571,7 @@ function summary(w){
   if(num(c.calories)>0)parts.push(fmtN(c.calories,0)+' kcal');
   return parts.join(' · ')||'Sin datos';
  }
- if(w.type==='test')return 'Marcas de pruebas físicas';return w.note||'Recuperación';
+ if(w.type==='test')return 'Marcas de pruebas físicas';if(w.polarSourceId){const c=w.cardio||{};return [parseTime(c.duration)>0?'Duración '+timeFmt(parseTime(c.duration),true):'',num(c.avgHr)>0?'FC media '+fmtN(c.avgHr,0)+' ppm':'',num(c.maxHr)>0?'FC máxima '+fmtN(c.maxHr,0)+' ppm':'',num(c.calories)>0?fmtN(c.calories,0)+' kcal':''].filter(Boolean).join(' · ')||'Actividad del reloj · sin métricas';}return w.note||'Recuperación';
 }
 function swimMeters(w){
  const pool=num(w.poolLength)>0?num(w.poolLength):25;
@@ -684,7 +710,7 @@ function applyAutomaticSessionDuration(w){
  return changed;
 }
 function internalTrainingLoad(w){
- if(!w?.done||w.sessionOutcome||w.type==='other')return null;
+ if(!w?.done||w.sessionOutcome||(w.type==='other'&&!w.polarSourceId))return null;
  const d=observedWorkoutMinutes(w),r=num(w.effort);
  return d>0&&r>=1&&r<=10?Math.round(d*r*10)/10:null;
 }
@@ -956,7 +982,7 @@ function observedWorkoutMinutes(w){
  if(explicit>0&&w.sessionDurationSource!=='interval-estimate'&&!e.underreported)return explicit;
  return null;
 }
-function verifiedLoad(w){if(!w?.done||w.sessionOutcome||w.type==='other')return null;const t=observedWorkoutMinutes(w),r=num(w.effort);return t!==null&&r>=1&&r<=10?Math.round(t*r*10)/10:null;}
+function verifiedLoad(w){if(!w?.done||w.sessionOutcome||(w.type==='other'&&!w.polarSourceId))return null;const t=observedWorkoutMinutes(w),r=num(w.effort);return t!==null&&r>=1&&r<=10?Math.round(t*r*10)/10:null;}
 function gymRealVolume(ex){const f=gymFields(ex);if(!f.kg||!f.reps)return 0;const limbs=ex.unilateral&&ex.repsPerSide?2:1,loads=ex.unilateral&&ex.weightPerSide?2:1;
  return (ex.sets||[]).reduce((a,st)=>a+(num(st.actualKg)>0&&num(st.actualReps)>0?num(st.actualKg)*num(st.actualReps)*limbs*loads:0),0);
 }
@@ -993,7 +1019,7 @@ function recoveryTrendHtml(){const metrics=[['sleepHours','Sueño (h)'],['hrv','
  ${metrics.map(([key,label])=>{const d=recoveryTrendData(key),valid=d.filter(x=>x.value!==null),last=d.at(-1),v=valid.at(-1),m7=d.filter(x=>x.avg7!==null).at(-1),m28=d.filter(x=>x.avg28!==null).at(-1);
  return `<div class="card" style="margin:10px 0"><h3>${label}</h3><div class="meta">Días disponibles: ${valid.length}/${d.length||0} · Último: ${v?fmtDate(v.date)+' '+fmtN(v.value,1):'sin datos'} · Media 7 d: ${m7?fmtN(m7.avg7,1)+' ('+m7.n7+' días)':'—'} · Media 28 d: ${m28?fmtN(m28.avg28,1)+' ('+m28.n28+' días)':'—'}</div>${polarChart([{name:'Media móvil 7 días',color:'#5ddab6',unit:key==='steps'?'pasos':key==='sleepHours'?'h':key==='hrv'?'ms':'lpm',points:d.filter(x=>x.avg7!==null).map(x=>({date:x.date,y:x.avg7}))},{name:'Media móvil 28 días',color:'#8fbdff',unit:key==='steps'?'pasos':key==='sleepHours'?'h':key==='hrv'?'ms':'lpm',points:d.filter(x=>x.avg28!==null).map(x=>({date:x.date,y:x.avg28}))}])}</div>`}).join('')}</div>`;
 }
-function qualityReportForRange(start,end){const workouts=db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.date<=today()&&w.done&&!w.sessionOutcome&&w.type!=='other'&&!isLinkedRun(w));
+function qualityReportForRange(start,end){const workouts=db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.date<=today()&&w.done&&!w.sessionOutcome&&(w.type!=='other'||!!w.polarSourceId)&&!isLinkedRun(w));
  const missing={RPE:0,Duracion:0,Pulsaciones:0,Molestias:0,Distancias:0,Recuperacion:0};
  for(const w of workouts){if(num(w.effort)===null)missing.RPE++;if(!(workoutMinutes(w)>0))missing.Duracion++;if(num(w.cardio?.avgHr)===null&&w.type!=='gym')missing.Pulsaciones++;if(num(w.muscleDiscomfort)===null)missing.Molestias++;
  if(w.type==='run'&&runSessionKm(w)===null||w.type==='swim'&&!(swimMeters(w)>0))missing.Distancias++;}
@@ -1006,8 +1032,8 @@ function gymRecordCountInRange(start,end){const rs=gymRecords();let n=0;
  }
  return n;
 }
-function trainingMinutesForRange(start,end){const d=db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.done&&!w.sessionOutcome&&w.type!=='other'&&!isLinkedRun(w));
- const by={},valid=d.map(w=>{const m=trainingMinutes(w);if(m>0)by[w.type]=(by[w.type]||0)+m;return m;});return {by,total:valid.every(v=>v>0)?valid.reduce((a,b)=>a+b,0):null,n:valid.filter(v=>v>0).length,missing:valid.filter(v=>!(v>0)).length};}
+function trainingMinutesForRange(start,end){const d=db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.done&&!w.sessionOutcome&&(w.type!=='other'||!!w.polarSourceId)&&!isLinkedRun(w));
+ const by={},valid=d.map(w=>{const m=trainingMinutes(w);if(m>0){const key=w.type==='other'&&w.polarSourceId?'other-polar':w.type;by[key]=(by[key]||0)+m;}return m;});return {by,total:valid.every(v=>v>0)?valid.reduce((a,b)=>a+b,0):null,n:valid.filter(v=>v>0).length,missing:valid.filter(v=>!(v>0)).length};}
 
 
 function preserveRunTargets(w){if(w?.type!=='run'||w.originalRunTargets)return;
@@ -1046,15 +1072,15 @@ function z2FullHistoryHtml(){const rows=z2Workouts();return `<div class="card" s
  <div class="table-scroll"><table class="real-sets-table"><thead><tr><th>Fecha</th><th>Duración</th><th>Dist.</th><th>Ritmo</th><th>FC media / máx.</th><th>Z2 min / %</th><th>Desnivel +</th><th>RPE</th><th>Deriva</th></tr></thead><tbody>${rows.slice().reverse().map(x=>`<tr><td>${fmtDate(x.date)}</td><td>${x.duration?timeFmt(x.duration):'—'}</td><td>${fmtN(x.km,2)} km</td><td>${paceFmtSeconds(x.pace*60)}</td><td>${metricOrDash(x.hr,0)} / ${metricOrDash(x.hrMax,0)}</td><td>${x.z2mins!==null?fmtN(x.z2mins,0)+' min':'—'} / ${x.z2pct!==null?fmtN(x.z2pct,1)+' %':'—'}</td><td>${metricOrDash(x.ascent,0)}</td><td>${metricOrDash(x.rpe,0)}</td><td>${x.drift!==null?fmtN(x.drift,1)+' %':'—'}</td></tr>`).join('')}</tbody></table></div></div>`;}
 
 function rangeStats(start,end){
- const w=db.workouts.filter(x=>x.date>=start&&x.date<=end),done=w.filter(x=>x.done&&!x.sessionOutcome&&x.type!=='other'&&(x.type!=='run'||!isLinkedRun(x)));
+ const w=db.workouts.filter(x=>x.date>=start&&x.date<=end),done=w.filter(x=>x.done&&!x.sessionOutcome&&(x.type!=='other'||!!x.polarSourceId)&&(x.type!=='run'||!isLinkedRun(x)));
  const runs=runPrimaryRows(done.filter(x=>x.type==='run')),swims=done.filter(x=>x.type==='swim');
  const gym=w.filter(x=>x.type==='gym'&&!x.sessionOutcome);
  const volume=gym.reduce((tot,x)=>tot+(x.exercises||[]).reduce((a,e)=>a+gymRealVolume(e),0),0);
- const eligible=w.filter(x=>x.date<=today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other'));
- const futurePlanned=w.filter(x=>x.date>today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other')).length;
+ const eligible=w.filter(x=>!x.unplannedPolar&&x.date<=today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other'));
+ const futurePlanned=w.filter(x=>!x.unplannedPolar&&x.date>today()&&(x.type!=='other'||x.originalPlan&&x.originalPlan.type!=='other')).length;
  const d=(db.polar||[]).filter(x=>x.date>=start&&x.date<=end);
  const loads=done.map(internalTrainingLoad).filter(x=>x!==null);
- return {start,end,runKm:runs.reduce((a,x)=>a+(runSessionKm(x)||0),0),forceKg:volume,swimM:swims.reduce((a,x)=>a+swimMeters(x),0),sleep:meanValid(d.map(x=>num(x.sleepHours))),sleepN:d.filter(x=>num(x.sleepHours)!==null).length,hrv:meanValid(d.map(x=>num(x.hrv))),hrvN:d.filter(x=>num(x.hrv)!==null).length,load:loads.reduce((a,b)=>a+b,0),loadN:loads.length,withoutLoad:done.length-loads.length,planned:eligible.length,completed:done.filter(x=>x.date<=today()).length,futurePlanned,changed:w.filter(x=>!!x.sessionOutcome).length,cancelled:w.filter(x=>x.sessionOutcome==='cancelled').length,replaced:w.filter(x=>x.sessionOutcome==='replaced').length,workouts:w};
+ return {start,end,runKm:runs.reduce((a,x)=>a+(runSessionKm(x)||0),0),forceKg:volume,swimM:swims.reduce((a,x)=>a+swimMeters(x),0),sleep:meanValid(d.map(x=>num(x.sleepHours))),sleepN:d.filter(x=>num(x.sleepHours)!==null).length,hrv:meanValid(d.map(x=>num(x.hrv))),hrvN:d.filter(x=>num(x.hrv)!==null).length,load:loads.reduce((a,b)=>a+b,0),loadN:loads.length,withoutLoad:done.length-loads.length,planned:eligible.length,completed:done.filter(x=>x.date<=today()&&!x.unplannedPolar).length,futurePlanned,changed:w.filter(x=>!!x.sessionOutcome).length,cancelled:w.filter(x=>x.sessionOutcome==='cancelled').length,replaced:w.filter(x=>x.sessionOutcome==='replaced').length,workouts:w};
 }
 const trackingMetrics=[['runKm','Carrera','km',1],['forceKg','Volumen de fuerza','kg',0],['swimM','Natación','m',0],['sleep','Sueño medio','hh:mm',0],['hrv','HRV media','ms',0],['load','Carga interna','UA',0]];
 function trackingVal(m,key,unit,digits=0){let v=m[key];if(key==='load'&&m.loadN===0)return '—';if((key==='sleep'||key==='hrv')&&v===null)return '—';return unit==='hh:mm'?sleepClock(v):fmtN(v,digits)+(unit?' '+unit:'');}
@@ -1165,7 +1191,7 @@ function render(){
  if(tab==='datos')main.innerHTML=renderData();
  if(tab==='informes')main.innerHTML=renderReports();
 }
-function renderPanel(){const m=getMeso(),c=calc(),all=m?workoutsByMeso(m):[],done=all.filter(w=>w.done).length;
+function renderPanel(){const medals=buildMedalIndex();const m=getMeso(),c=calc(),all=m?workoutsByMeso(m).filter(w=>!w.unplannedPolar):[],done=all.filter(w=>w.done).length;
  const pct=all.length?Math.round(done*100/all.length):0;
  const weekIndex=m?Math.max(0,Math.min(Math.floor(diffDays(m.start,today())/7),Math.ceil((diffDays(m.start,m.end)+1)/7)-1)):0;
  const currentList=all.filter(w=>w.date>=addDays(m.start,weekIndex*7)&&w.date<=addDays(m.start,weekIndex*7+6)).sort((a,b)=>a.date.localeCompare(b.date));
@@ -1178,6 +1204,7 @@ function renderPanel(){const m=getMeso(),c=calc(),all=m?workoutsByMeso(m):[],don
  }).filter(x=>x.max!=null).sort((a,b)=>b.max-a.max);
  return `<section class="card hero"><div class="eyebrow">Tu centro de entrenamiento · Plan SUB9</div><h1>Entrena, registra y descubre<br>cómo estás progresando.</h1><p>Mesociclos editables, sesiones por día, cargas de gimnasio, series de carrera, natación, pádel, caminatas y mejores marcas. Todo en un solo archivo.</p><div class="heroactions"><button class="soft" data-tab="seguimiento">◎ Seguimiento SUB9</button><button class="primary" data-action="new-today">＋ Registrar sesión</button><button data-tab="calendario">Ver calendario semanal</button><button data-tab="estadisticas">Consultar récords</button><button data-tab="polar">♥ Datos Polar</button></div></section>
  <div class="kpis" style="margin:15px 0"><div class="card stat"><div class="k-label">Entrenos realizados</div><div class="k-value">${c.done.length}</div><div class="k-foot">Historial completo</div></div><div class="card stat"><div class="k-label">Kilómetros corriendo</div><div class="k-value">${fmtN(c.km,1)} <span style="font-size:15px;color:var(--muted)">km</span></div><div class="k-foot">Solo sesiones registradas</div></div><div class="card stat"><div class="k-label">Volumen de gimnasio</div><div class="k-value">${fmtN(c.volume,0)} <span style="font-size:15px;color:var(--muted)">kg</span></div><div class="k-foot">Suma kg × repeticiones</div></div><div class="card stat"><div class="k-label">Mejor test de 2 km</div><div class="k-value">${c.best2k?timeFmt(c.best2k):'—'}</div><div class="k-foot">${c.best2k?'Tu mejor marca registrada':'Referencia previa: 9:33 (sin importar)'}</div></div></div>
+ <div class="card" style="margin-bottom:14px"><div class="sectionhead"><h2>🎽 Actividades adicionales del reloj</h2><button class="small soft" data-tab="historial">Ver historial</button></div><p class="help">Deportes que has realizado sin incluirlos previamente en el plan. No cuentan como sesiones previstas.</p>${db.workouts.filter(w=>w.unplannedPolar&&w.done&&w.date>=addDays(today(),-14)).sort((a,b)=>b.date.localeCompare(a.date)||String(b.startClock).localeCompare(String(a.startClock))).slice(0,6).map(w=>`<div class="listrow"><div><b>${activityIcon(w)} ${esc(w.title)}</b><div class="meta">${fmtDate(w.date)} · ${esc(summary(w))} ${medalDots(medals,w.date,w.id)}</div></div><button class="small" data-action="edit-workout" data-id="${esc(w.id)}">Abrir</button></div>`).join('')||'<div class="emptystate small-empty">No hay actividades adicionales importadas en los últimos 14 días. Sincroniza primero el reloj con Polar Flow y pulsa «Importar datos de Polar».</div>'}</div>
  <div class="card gymtodo"><div class="sectionhead"><div><h2>🏋 Tareas pendientes · Gimnasio</h2><div class="sub">Marca cada ejercicio cuando lo termines. Puedes guardar el entrenamiento a medias.</div></div><button class="small" data-tab="calendario">Ver calendario</button></div>
  ${gymPending.length?gymPending.slice(0,6).map(w=>{const p=gymProgress(w);return `<div class="listrow"><div class="gymtodo-main"><div class="meta">${fmtDay(w.date)} · <span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span></div><b>${esc(w.title)}</b><div class="meta">${p.done}/${p.total} ejercicios terminados</div><div class="progress mini-progress"><i style="width:${p.total?Math.round(p.done/p.total*100):0}%"></i></div></div><button class="small primary" data-action="edit-workout" data-id="${esc(w.id)}">${p.done?'Continuar':'Empezar'}</button></div>`}).join(''):`<div class="emptystate small-empty">No tienes tareas de gimnasio pendientes en las próximas semanas.</div>`}
  </div>
@@ -1185,11 +1212,82 @@ function renderPanel(){const m=getMeso(),c=calc(),all=m?workoutsByMeso(m):[],don
  ${m?`<div style="font-size:20px;font-weight:800">${esc(m.title)}</div><p style="margin:5px 0">${fmtDate(m.start)} — ${fmtDate(m.end)}</p><div class="row space"><span class="meta">${done} de ${all.length} sesiones completadas</span><span class="numaccent">${pct}%</span></div><div class="progress" style="margin:10px 0 16px"><i style="width:${pct}%"></i></div><div class="row"><button class="primary small" data-action="select-meso" data-id="${esc(m.id)}">Abrir el mesociclo</button><button class="small soft" data-action="open-weekplan" data-id="${esc(m.id)}">✎ Semana tipo y series</button><button class="small" data-action="edit-meso" data-id="${esc(m.id)}">Editar fechas</button></div>`:'Crea un mesociclo para comenzar.'}
  <div class="borderline"></div><h3>Pruebas objetivo</h3><div class="grid2"><div><div class="meta">2 km</div><strong>&lt; ${esc(db.settings?.goal2k||'9:00')}</strong></div><div><div class="meta">Flexiones</div><strong>≥ 22</strong></div><div><div class="meta">Plancha</div><strong>≥ 52 s</strong></div><div><div class="meta">Agilidad</div><strong>≤ 14,6 s</strong></div><div><div class="meta">Natación 50 m</div><strong>&lt; 1:00</strong></div></div></div>
  <div class="card"><div class="sectionhead"><div><h2>Agenda de la semana</h2><div class="sub">Toca una actividad para modificar marcas, series o ritmos</div></div><button class="small" data-tab="calendario">Ver todo</button></div>
- ${upcoming.length?upcoming.map(w=>`<div class="listrow"><div style="min-width:0"><div class="meta">${fmtDay(w.date)} · <span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span></div><b style="display:block;overflow-wrap:anywhere">${esc(w.title)}</b><div class="meta">${esc(summary(w))}</div></div><button class="small" data-action="edit-workout" data-id="${esc(w.id)}">Abrir</button></div>`).join(''):`<div class="emptystate">Todavía no hay sesiones planificadas.</div>`}</div></div>
+ ${upcoming.length?upcoming.map(w=>`<div class="listrow"><div style="min-width:0"><div class="meta">${fmtDay(w.date)} · <span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span> ${medalDots(medals,w.date,w.id)}</div><b style="display:block;overflow-wrap:anywhere">${esc(w.title)}</b><div class="meta">${esc(summary(w))}</div></div><button class="small" data-action="edit-workout" data-id="${esc(w.id)}">Abrir</button></div>`).join(''):`<div class="emptystate">Todavía no hay sesiones planificadas.</div>`}</div></div>
  <div class="two" style="margin-top:15px"><div class="card"><div class="sectionhead"><h2>Tus mejores cargas</h2><button class="small" data-tab="estadisticas">Más estadísticas</button></div><p class="help">Máximo peso <b>real anotado</b> por ejercicio, incluso en gimnasios guardados como «En curso». No cuentan los pesos previstos.</p>${pr.length?pr.slice(0,6).map(r=>`<div class="listrow"><div><b>${esc(r.name)}</b><div class="meta">${r.set?`${fmtDate(r.set.date)} · ${fmtN(r.set.reps,0)} ${r.set.unit==='s'?'s':'repeticiones'}${r.set.finished?'':' · sesión en curso'}`:''}</div></div><strong class="numaccent">${fmtN(r.max,1)} kg</strong></div>`).join(''):`<div class="emptystate"><span class="big-icon">🏋</span>No hay pesos reales guardados todavía. Abre el gimnasio, rellena «Real kg» y «Real reps» y pulsa «Guardar progreso».</div>`}</div>
  <div class="card"><h2>Tu punto de partida</h2><p class="help">Referencias orientativas de tu seguimiento anterior. No se cuentan como entrenamientos realizados ni como récords importados.</p><div class="record-grid"><div class="record"><div class="meta">Test 2 km</div><div class="value">9:33</div></div><div class="record"><div class="meta">Flexiones</div><div class="value">23</div></div><div class="record"><div class="meta">Plancha frontal</div><div class="value">1:13</div></div><div class="record"><div class="meta">Circuito agilidad</div><div class="value">14 s</div></div></div></div></div>`;
 }
-function renderCalendar(){const m=getMeso();if(!m)return `<div class="card">No tienes mesociclos. <button data-action="add-meso">Crear uno</button></div>`;
+
+/* v3.23 · Podios basados solo en registros reales y categorías comparables.
+ * Se comparan sesiones distintas (no todas las series de una sola sesión).
+ * Un 400 m nunca compite con un 2000 m. En fuerza no se equiparan
+ * pesos con diferentes repeticiones/RIR. Nada previsto obtiene medalla. */
+function buildMedalIndex(){
+ const groups=new Map(),output=new Map();
+ const offer=(key,label,w,value,higher,detail)=>{
+  const n=num(value);if(!key||!w?.id||!Number.isFinite(n)||n<=0)return;
+  if(!groups.has(key))groups.set(key,new Map());const group=groups.get(key),old=group.get(w.id);
+  if(!old||(higher?n>old.value:n<old.value))group.set(w.id,{key,label,wid:w.id,date:w.date,value:n,higher,detail});
+ };
+ for(const w of db.workouts||[]){
+  if(w.sessionOutcome)continue;
+  if(w.type==='gym')for(const e of w.exercises||[]){
+   const name=String(e.name||'').trim(),key=gymNameKey(name),f=gymFields(e);if(!key)continue;
+   const limb=e.unilateral?' (unilateral)':'';
+   for(const st of e.sets||[]){if(!gymSetRecorded(e,st))continue;
+    const kg=num(st.actualKg),reps=num(st.actualReps),rir=f.rir?num(st.rir):null,rirKey=f.rir?(rir===null?'RIR sin registrar':'RIR '+rir):'sin RIR';
+    if(f.seconds&&reps>0){offer('g|'+key+'|seconds',name+limb+' · segundos',w,reps,true,`${fmtN(reps,0)} s`);continue;}
+    if(f.kg&&kg>0&&f.reps&&reps>0){
+      offer(`g|${key}|kg|${reps}|${rirKey}`,`${name}${limb} · peso con ${reps} rep. (${rirKey})`,w,kg,true,`${fmtN(kg,1)} kg × ${reps} rep.`);
+      offer(`g|${key}|reps|${kg}|${rirKey}`,`${name}${limb} · repeticiones con ${fmtN(kg,1)} kg (${rirKey})`,w,reps,true,`${fmtN(kg,1)} kg × ${reps} rep.`);
+    }else if(f.kg&&!f.reps&&kg>0)offer('g|'+key+'|kg',name+limb+' · peso',w,kg,true,`${fmtN(kg,1)} kg`);
+    else if(f.reps&&!f.kg&&reps>0)offer(`g|${key}|reps|${rirKey}`,name+limb+' · repeticiones',w,reps,true,`${fmtN(reps,0)} rep.`);
+   }
+  }
+  if(w.type==='run'&&w.done&&!isLinkedRun(w)){
+    const km=num(w.cardio?.distance),sec=parseTime(w.cardio?.duration);
+    if(km>0){
+      offer('r|longest', 'Carrera · distancia más larga',w,km,true,`${fmtN(km,2)} km recorridos`);
+      if(/\bz2\b|rodaje|tirada/i.test(w.title||''))offer('r|z2-longest','Rodaje Z2 · distancia más larga',w,km,true,`${fmtN(km,2)} km recorridos (identificado como Z2)`);
+    }
+    if(km>0&&sec>0){
+      const standard=[1,2,3,5,10,15,21.0975,42.195].find(x=>Math.abs(km-x)<=Math.max(.02,x*.01));
+      if(standard)offer('r|'+standard,`Carrera ${standard===21.0975?'media maratón':standard===42.195?'maratón':standard+' km'}`,w,sec,false,`${timeFmt(sec,true)} (${fmtN(km,2)} km)`);
+    }
+    for(const it of w.intervals||[]){
+      const d=num(it.actualDistance)||(intervalTimed(it)?null:num(it.distance));const t=parseTime(it.actualTime);
+      if(d>0&&t>0&&Math.abs(d-Math.round(d))<2){const m=Math.round(d);
+       offer('series|'+m,`Series de ${m} m`,w,t,false,`${timeFmt(t)} en ${m} m`);
+      }
+    }
+  }
+  if(w.type==='test'&&w.done){const t=w.tests||{};
+    const values=[['run2k','r|2','Carrera 2 km',false,parseTime(t.run2k),''],['swim50','t|swim50','Natación 50 m',false,parseTime(t.swim50),''],['pushups','t|pushups','Flexiones',true,num(t.pushups),' rep.'],['plank','t|plank','Plancha',true,parseTime(t.plank),' s'],['agility','t|agility','Agilidad',false,parseTime(t.agility),' s']];
+    for(const [,key,label,higher,v,unit] of values)if(v>0)offer(key,label,w,v,higher,key==='r|2'||key==='t|swim50'?timeFmt(v,true):fmtN(v,1)+unit);
+  }
+ }
+ for(const [category,entries] of groups){
+  // Repeticiones con un peso específico requieren, como mínimo, dos sesiones para compararse.
+  if(category.startsWith('g|')&&category.includes('|reps|')&&entries.size<2)continue;
+  const ordered=[...entries.values()].sort((a,b)=>(a.higher?b.value-a.value:a.value-b.value)||a.date.localeCompare(b.date)||a.wid.localeCompare(b.wid));
+  let rank=0,last=null;for(let i=0;i<ordered.length;i++){
+   const x=ordered[i];if(last===null||x.value!==last)rank=i+1;last=x.value;if(rank>3)break;
+   const row={...x,rank};if(!output.has(x.wid))output.set(x.wid,[]);output.get(x.wid).push(row);
+  }
+ }
+ for(const rows of output.values())rows.sort((a,b)=>a.rank-b.rank||a.label.localeCompare(b.label,'es'));
+ return output;
+}
+function medalDots(markers,date,workoutId=null){
+ let rows=workoutId?markers.get(workoutId)||[]:db.workouts.filter(w=>w.date===date).flatMap(w=>markers.get(w.id)||[]);
+ if(!rows.length)return '';
+ rows=[...rows].sort((a,b)=>a.rank-b.rank||a.label.localeCompare(b.label,'es'));
+ // Un punto representa una categoría en el podio; tooltip con detalle de su marca.
+ const show=rows.slice(0,4);
+ const desc=x=>`${['Oro · mejor marca','Plata · segunda marca','Bronce · tercera marca'][x.rank-1]}: ${x.label} · ${x.detail}`;
+ return `<span class="rank-dots" aria-label="Marcas destacadas">${show.map(x=>`<span class="rank-dot rank-${['gold','silver','bronze'][x.rank-1]}" role="img" title="${esc(desc(x))}" aria-label="${esc(desc(x))}"></span>`).join('')}${rows.length>4?`<span class="rank-more" title="${esc(rows.slice(4).map(desc).join(' | '))}">+${rows.length-4}</span>`:''}</span>`;
+}
+
+function renderCalendar(){const medals=buildMedalIndex();const m=getMeso();if(!m)return `<div class="card">No tienes mesociclos. <button data-action="add-meso">Crear uno</button></div>`;
  const currentWeek=mesoWeekIndex(m),isCurrentMeso=m.start<=today()&&today()<=m.end;
  const index=db.mesocycles.findIndex(x=>x.id===m.id),weeks=Math.ceil((diffDays(m.start,m.end)+1)/7),count=Math.max(1,Math.min(weeks,14));selectedWeek=Math.min(Math.max(selectedWeek,0),count-1);
  let first=weeklyView?selectedWeek:0,last=weeklyView?selectedWeek:count-1;
@@ -1197,14 +1295,14 @@ function renderCalendar(){const m=getMeso();if(!m)return `<div class="card">No t
  let start=addDays(m.start,week*7),end=addDays(m.start,Math.min((week+1)*7-1,diffDays(m.start,m.end)));
  let ds=[];for(let n=week*7;n<=Math.min((week+1)*7-1,diffDays(m.start,m.end));n++){
   let d=addDays(m.start,n),ws=workoutsByDate(d),isToday=d===today();
-  ds.push(`<div class="day ${isToday?'today':''}"><div class="daytop"><div><div class="dow">${asDate(d).toLocaleDateString('es-ES',{weekday:'short'})}</div><div class="num">${asDate(d).getDate()}</div><div class="tiny muted">${asDate(d).toLocaleDateString('es-ES',{month:'short'})}</div></div>${isToday?'<span class="mark">HOY</span>':''}</div>${ws.filter(w=>w.type==='run'&&!w.sessionOutcome).length>1?'<div class="inline-note" style="font-size:10px;padding:5px">⚠ Varias carreras: revisar si son duplicadas</div>':''}<div class="dayacts">${ws.map(w=>`<div class="task-day-row"><button class="dayact ${w.done&&!w.sessionOutcome?'done':''}" data-action="edit-workout" data-id="${esc(w.id)}"><span>${typeIcon(w.type)} ${esc(cleanWorkoutTitle(w.title))}</span><span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span>${w.sessionOutcome==='replaced'?`<span class="task-mini">Previsto: ${esc(originalWorkoutInfo(w))}</span>`:w.type==='gym'?`<span class="task-mini">${esc(sessionDetails(w))}</span>`:''}</button>${!w.done&&!w.sessionOutcome&&['swim','run','walk','padel'].includes(w.type)?`<button class="quickdone" type="button" title="Marcar como realizado sin datos" data-action="quick-complete" data-id="${esc(w.id)}">✓</button>`:''}</div>`).join('')}</div><button class="plus" data-action="new-on-date" data-date="${d}" title="Añadir actividad">＋ <span class="desk-add">Añadir</span></button></div>`);
+  ds.push(`<div class="day ${isToday?'today':''}"><div class="daytop"><div><div class="dow">${asDate(d).toLocaleDateString('es-ES',{weekday:'short'})}</div><div class="num">${asDate(d).getDate()}</div><div class="tiny muted">${asDate(d).toLocaleDateString('es-ES',{month:'short'})}</div></div>${isToday?'<span class="mark">HOY</span>':''}${medalDots(medals,d)}</div>${ws.filter(w=>w.type==='run'&&!w.sessionOutcome).length>1?'<div class="inline-note" style="font-size:10px;padding:5px">⚠ Varias carreras: revisar si son duplicadas</div>':''}<div class="dayacts">${ws.map(w=>`<div class="task-day-row"><button class="dayact ${w.done&&!w.sessionOutcome?'done':''}" data-action="edit-workout" data-id="${esc(w.id)}"><span>${activityIcon(w)} ${esc(cleanWorkoutTitle(w.title))}${w.unplannedPolar?' · Extra':''}</span>${medalDots(medals,d,w.id)}<span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span>${w.sessionOutcome==='replaced'?`<span class="task-mini">Previsto: ${esc(originalWorkoutInfo(w))}</span>`:w.type==='gym'?`<span class="task-mini">${esc(sessionDetails(w))}</span>`:''}</button>${!w.done&&!w.sessionOutcome&&['swim','run','walk','padel'].includes(w.type)?`<button class="quickdone" type="button" title="Marcar como realizado sin datos" data-action="quick-complete" data-id="${esc(w.id)}">✓</button>`:''}</div>`).join('')}</div><button class="plus" data-action="new-on-date" data-date="${d}" title="Añadir actividad">＋ <span class="desk-add">Añadir</span></button></div>`);
  }
  body+=`<div class="calendarWeek"><div class="weektitle"><span>Semana ${week+1} · ${fmtDate(start)} — ${fmtDate(end)}${isCurrentMeso&&week===currentWeek?' · ACTUAL':''}</span><span>${db.workouts.filter(w=>w.date>=start&&w.date<=end&&w.done&&!w.sessionOutcome).length} completadas</span></div><div class="days">${ds.join('')}</div></div>`;
  }
  return `${drawHead('Calendario del mesociclo','Selecciona el día y abre la sesión para anotar las marcas.',`<div class="row"><button class="small soft" data-action="review-polar-duplicates">Revisar duplicados Polar</button><button class="small soft" data-action="review-run-duplicates">Comparar carreras del mismo día</button><button class="primary" data-action="new-today">＋ Nueva sesión</button></div>`)}
  <div class="card" style="margin-bottom:14px"><div class="grid2"><div><label>Mesociclo</label><select id="calendarMeso">${db.mesocycles.map(x=>`<option value="${esc(x.id)}" ${x.id===m.id?'selected':''}>${esc(x.title)}</option>`).join('')}</select></div><div><label>Periodo</label><div style="font-size:14px;padding:10px 0">${fmtDate(m.start)} — ${fmtDate(m.end)}</div></div></div><div class="row space" style="margin-top:12px"><div class="row"><button class="small" data-action="prev-meso" ${index===0?'disabled':''}>← Mesociclo anterior</button><button class="small" data-action="next-meso" ${index===db.mesocycles.length-1?'disabled':''}>Siguiente →</button></div><div class="row"><button class="small" data-action="edit-meso" data-id="${esc(m.id)}">Editar fechas</button><button class="soft small" data-action="fill-meso" data-id="${esc(m.id)}">Rellenar huecos con plantilla</button></div></div></div>
  <div class="sectionhead"><div class="row"><button class="small ${weeklyView?'primary':''}" data-action="toggle-week" data-view="week">Por semana</button><button class="small ${!weeklyView?'primary':''}" data-action="toggle-week" data-view="all">Mesociclo completo</button></div><button class="small soft" data-action="current-week" title="Ir a la semana de hoy">◎ ${isCurrentMeso?'Semana actual · S'+(currentWeek+1):today()<m.start?'Primera semana':'Última semana'}</button>${weeklyView?`<div class="weektabs">${Array.from({length:count},(_,i)=>`<button class="small ${i===selectedWeek?'active':''}" data-action="week" data-week="${i}">S${i+1}${isCurrentMeso&&i===currentWeek?' •':''}</button>`).join('')}</div>`:''}</div>
- ${body}<div class="inline-note">○ Pendiente · ◐ En curso · ✓ Hecha · ✕ Cancelada · ↔ Sustituida. En gimnasio abre la tarea y marca los ejercicios; en piscina puedes pulsar ✓ sin introducir ningún dato. Polar completa carrera, piscina, caminatas y pádel cuando encuentra su sesión planificada. Si ves dos tarjetas del mismo deporte y día, usa «Revisar duplicados Polar».</div>`;
+ ${body}<div class="inline-note">○ Pendiente · ◐ En curso · ✓ Hecha · ✕ Cancelada · ↔ Sustituida · puntos dorado/plata/bronce: puestos históricos actuales para marcas comparables. En gimnasio abre la tarea y marca los ejercicios; en piscina puedes pulsar ✓ sin introducir ningún dato. Polar completa carreras, piscina, caminatas y pádel cuando encuentra una coincidencia segura, e importa las demás actividades como sesiones extra (no como descanso). Si ves dos tarjetas del mismo deporte y día, usa «Revisar duplicados Polar».</div>`;
 }
 /* ===== PLAN SEMANAL EDITABLE POR MESOCICLO ===== */
 const PLAN_TYPES=[['swim','🏊 Piscina'],['gym','🏋 Gimnasio'],['run','🏃 Carrera'],['walk','🚶 Caminata'],['padel','🎾 Pádel'],['other','🌿 Descanso / movilidad'],['test','🎯 Pruebas']];
@@ -1406,13 +1504,13 @@ function planSave(apply){const m=getMeso(),p=ensurePlanDraft();if(!m||!p)return;
 
 function renderMesocycles(){let arr=[...db.mesocycles].sort((a,b)=>a.start.localeCompare(b.start));
  return `${drawHead('Mis mesociclos','Crea, renombra, mueve o cambia el contenido de cualquier bloque.',`<button class="primary" data-action="add-meso">＋ Crear mesociclo</button>`)}<div class="mesolist">${arr.map((m,i)=>{
- let done=workoutsByMeso(m).filter(x=>x.done).length,count=workoutsByMeso(m).length,pct=count?Math.round(100*done/count):0;
+ let planned=workoutsByMeso(m).filter(w=>!w.unplannedPolar),done=planned.filter(x=>x.done).length,count=planned.length,pct=count?Math.round(100*done/count):0;
  return `<div class="card mesocard ${m.id===selectedMeso?'selected':''}"><div class="row space"><div class="index">Bloque ${i+1} · ${esc(m.phase)}</div>${m.id===selectedMeso?'<span class="chip good">Seleccionado</span>':''}</div><h3>${esc(m.title)}</h3><div class="meta">${fmtDate(m.start)} — ${fmtDate(m.end)} · ${diffDays(m.start,m.end)+1} días</div><p style="margin:12px 0">${esc(m.description||'Sin descripción')}</p><div class="row space"><span class="meta">${done}/${count} sesiones registradas</span><span class="numaccent">${pct}%</span></div><div class="progress" style="margin:8px 0 15px"><i style="width:${pct}%"></i></div><div class="row"><button class="primary small" data-action="select-meso" data-id="${esc(m.id)}">Abrir calendario</button><button class="small" data-action="edit-meso" data-id="${esc(m.id)}">Editar</button><button class="small" data-action="clone-meso" data-id="${esc(m.id)}">Duplicar</button></div></div>`}).join('')}</div><p class="footnote">Los 8 mesociclos iniciales son una plantilla SUB9 de 32 semanas que puedes personalizar. Los registros de una sesión no se borran por cambiar el nombre del bloque.</p>`;
 }
-function renderHistory(){let rows=db.workouts.filter(w=>w.done||w.sessionOutcome).sort((a,b)=>b.date.localeCompare(a.date));if(historyFilter!=='all')rows=rows.filter(w=>w.type===historyFilter);
+function renderHistory(){const medals=buildMedalIndex();let rows=db.workouts.filter(w=>w.done||w.sessionOutcome).sort((a,b)=>b.date.localeCompare(a.date));if(historyFilter!=='all')rows=rows.filter(w=>w.type===historyFilter);
  return `${drawHead('Historial de entrenamientos','Sesiones realizadas, canceladas o sustituidas, conservando la planificación original.',`<button class="primary" data-action="new-today">＋ Registrar ahora</button>`)}
  <div class="card"><div class="row space" style="margin-bottom:12px"><div class="row"><label style="margin:0">Filtrar</label><select class="filterselect" id="historyFilter"><option value="all">Todas las actividades</option>${['gym','run','swim','walk','padel','test','other'].map(t=>`<option value="${t}" ${t===historyFilter?'selected':''}>${typeLabel(t)}</option>`).join('')}</select></div><span class="chip">${rows.length} sesiones</span></div>
- ${rows.length?rows.slice(0,500).map(w=>`<div class="sessioncard" style="margin-bottom:8px"><div><div class="meta">${fmtDate(w.date)} · <span class="pill ${w.type}">${typeIcon(w.type)} ${typeLabel(w.type)}</span> ${w.polarSourceId?'<span class="taskflag done">Importado de Polar</span>':''}</div><div class="title">${esc(w.title)} <span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span></div>${w.originalPlan?`<div class="meta">Antes tocaba: ${esc(originalWorkoutInfo(w))}</div>`:''}<div class="meta">${esc(summary(w))}${w.effort?' · Esfuerzo '+w.effort+'/10':''}</div></div><button class="small" data-action="edit-workout" data-id="${esc(w.id)}">Detalle</button></div>`).join(''):`<div class="emptystate"><span class="big-icon">📋</span>Todavía no has marcado ninguna sesión como realizada. Abre un entrenamiento desde el calendario y registra tus resultados.</div>`}</div>`;
+ ${rows.length?rows.slice(0,500).map(w=>`<div class="sessioncard" style="margin-bottom:8px"><div><div class="meta">${fmtDate(w.date)} · <span class="pill ${w.type}">${activityIcon(w)} ${esc(actualActivityName(w))}</span> ${medalDots(medals,w.date,w.id)} ${w.polarSourceId?'<span class="taskflag done">Importado de Polar</span>':''}</div><div class="title">${esc(w.title)} ${w.unplannedPolar?'<span class="taskflag done">Extra · reloj</span>':''} <span class="taskflag ${sessionState(w).code}">${sessionState(w).label}</span></div>${w.originalPlan?`<div class="meta">Antes tocaba: ${esc(originalWorkoutInfo(w))}</div>`:''}<div class="meta">${esc(summary(w))}${w.effort?' · Esfuerzo '+w.effort+'/10':''}</div></div><button class="small" data-action="edit-workout" data-id="${esc(w.id)}">Detalle</button></div>`).join(''):`<div class="emptystate"><span class="big-icon">📋</span>Todavía no has marcado ninguna sesión como realizada. Abre un entrenamiento desde el calendario y registra tus resultados.</div>`}</div>`;
 }
 // Curvas suaves de evolución con interpolación monótona: pasan por las mediciones
 // reales y no añaden picos artificiales entre dos marcas consecutivas.
@@ -1453,6 +1551,12 @@ function lineChart(data,unit='',invert=false){
  let grid=[0,.5,1].map(t=>{let y=ymax-(ymax-ymin)*t;return `<line x1="44" x2="650" y1="${y}" y2="${y}" stroke="#37516a" stroke-dasharray="3 5"/><text class="chartaxis" x="4" y="${y+4}">${fmtN(lo+(hi-lo)*t,1)}</text>`}).join('');
  return `<div class="chartwrap"><svg viewBox="0 0 670 225" role="img" aria-label="Gráfico de evolución"><defs><linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67dfb7" stop-opacity=".26"/><stop offset="100%" stop-color="#67dfb7" stop-opacity="0"/></linearGradient></defs>${grid}<path d="${path} L ${px(data.length-1)} ${ymax} L ${px(0)} ${ymax} Z" fill="url(#areaGradient)"/><path d="${path}" fill="none" stroke="#72e6c2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${data.map((o,i)=>`<circle cx="${px(i)}" cy="${py(o.y)}" r="4.3" fill="#79eac5" stroke="#122638" stroke-width="2"><title>${esc(o.date)} · ${fmtN(o.y,1)} ${esc(unit)}</title></circle>`).join('')}<text class="chartaxis" x="44" y="206">${/^\d{4}-\d{2}-\d{2}$/.test(data[0].date)?fmtDate(data[0].date):esc(data[0].date)}</text><text class="chartaxis" x="650" y="206" text-anchor="end">${/^\d{4}-\d{2}-\d{2}$/.test(data[data.length-1].date)?fmtDate(data[data.length-1].date):esc(data[data.length-1].date)}</text></svg></div>`;
 }
+function podiumStatsHtml(){const medals=buildMedalIndex(),all=[...medals.values()].flat();
+ const gold=all.filter(x=>x.rank===1),silver=all.filter(x=>x.rank===2),bronze=all.filter(x=>x.rank===3);
+ const group=(list,color)=>`<h3>${({gold:'🥇 Oro',silver:'🥈 Plata',bronze:'🥉 Bronce'})[color]} · ${list.length}</h3>${list.sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12).map(x=>`<div class="listrow"><div><b>${esc(x.label)}</b><div class="meta">${fmtDate(x.date)} · ${esc(x.detail)}</div></div><span class="rank-dot rank-${color}" role="img" aria-label="${color}"></span></div>`).join('')||'<p class="meta">No hay marcas en este puesto.</p>'}`;
+ return `<div class="card" style="margin-top:15px"><h2>🏅 Podio de marcas personales</h2><p class="help">Las medallas muestran los puestos primero, segundo y tercero entre tus sesiones registradas. Cada categoría compara datos equivalentes: mismo ejercicio, peso/repeticiones/RIR comparables, o misma distancia real de carrera. No cuentan las marcas previstas ni se suman todas las series de un día como puestos distintos. Con una sola sesión, el oro indica mejor registro disponible, no necesariamente una mejora respecto a un día anterior. Los puestos se recalculan si consigues nuevas marcas.</p><div class="grid3">${group(gold,'gold')}${group(silver,'silver')}${group(bronze,'bronze')}</div></div>`;
+}
+
 function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(),key=gymNameKey(statExercise);if(!rec[key]&&keys.length){key=keys[0];statExercise=rec[key].name}let selected=rec[key];
  let selectedSets=selected?.sets||[],isTimedStat=selectedSets.some(st=>st.unit==='s'),hasWeightedStats=selectedSets.some(st=>st.kg>0),maxKg=isTimedStat?bestOf(selectedSets.map(st=>st.reps),'max'):hasWeightedStats?bestOf(selectedSets.map(st=>st.kg),'max'):bestOf(selectedSets.map(st=>st.reps),'max'),maxE1rm=isTimedStat?null:bestOf(selectedSets.map(s=>s.e1rm),'max');
  let gymChart=selected?selected.sessions.map(ss=>({date:ss.date,y:Math.max(0,...ss.sets.map(st=>isTimedStat?st.reps:hasWeightedStats?(st.e1rm||st.kg||0):(st.reps||0)))})).filter(x=>x.y>0).sort((a,b)=>a.date.localeCompare(b.date)):[];
@@ -1471,7 +1575,7 @@ function renderStats(){let c=calc(),rec=gymRecords(),keys=Object.keys(rec).sort(
  <h3>Tiempo en zonas</h3>${zoneTotal?Object.entries(zones).map(([z,v])=>`<div class="barline"><div class="label">${z}</div><div class="track"><i style="width:${v/zoneTotal*100}%"></i></div><div class="amount">${fmtN(v,0)} min</div></div>`).join(''):`<div class="emptystate">Introduce los minutos de Z1 a Z6 en tus sesiones de carrera para ver la distribución.</div>`}</div></div>
  <div class="two" style="margin-top:15px"><div class="card"><h2>Récords en pruebas físicas</h2><div class="record-grid" style="margin-top:12px"><div class="record"><div class="subject">2 km</div><div class="value">${bests.run2k?timeFmt(bests.run2k):'—'}</div><small>Menor tiempo</small></div><div class="record"><div class="subject">Flexiones</div><div class="value">${bests.pushups??'—'}</div><small>Máximo repeticiones</small></div><div class="record"><div class="subject">Plancha</div><div class="value">${bests.plank?timeFmt(bests.plank):'—'}</div><small>Mayor duración</small></div><div class="record"><div class="subject">Agilidad</div><div class="value">${bests.agility!=null?fmtN(bests.agility,1)+' s':'—'}</div><small>Menor tiempo</small></div><div class="record"><div class="subject">50 m natación</div><div class="value">${bests.swim50?timeFmt(bests.swim50):'—'}</div><small>Menor tiempo</small></div></div></div>
  <div class="card"><h2>Mejores series de carrera</h2><p class="help">Se comparan repeticiones de igual distancia, no series diferentes.</p>${Object.keys(ivalGroups).length?Object.values(ivalGroups).sort((a,b)=>a.distance-b.distance).map(x=>`<div class="listrow"><div><b>${fmtN(x.distance,0)} metros</b><div class="meta">${fmtDate(x.date)} · ${pace(x.distance/1000,x.secs)}</div></div><div class="numaccent">${timeFmt(x.secs)}</div></div>`).join(''):`<div class="emptystate">Aquí aparecerán tus mejores 400, 500, 600, 800 o 1.000 m cuando registres los tiempos de cada repetición.</div>`}
- <div class="borderline"></div><h3>Todos tus ejercicios con marcas</h3>${keys.length?keys.map(k=>{let r=rec[k],timed=r.sets.some(st=>st.unit==='s'),mx=bestOf(r.sets.map(st=>timed?st.reps:st.kg),'max');return `<div class="listrow"><span>${esc(r.name)} <span class="muted tiny">(${r.sets.length} series)</span></span><b>${mx===null?'—':fmtN(mx,timed?0:1)+(timed?' s':' kg')}</b></div>`}).join(''):`<div class="meta">Aún sin registros.</div>`}</div></div><p class="footnote">El 1RM es una estimación matemática, no un intento máximo real. En ejercicios a peso corporal o de duración, el récord relevante puede ser el mayor número de repeticiones o segundos.</p>${scopedGymRecordsHtml()}${kmSplitHistoryHtml()}${renderSwimStats()}${renderLeisureStats()}`;
+ <div class="borderline"></div><h3>Todos tus ejercicios con marcas</h3>${keys.length?keys.map(k=>{let r=rec[k],timed=r.sets.some(st=>st.unit==='s'),mx=bestOf(r.sets.map(st=>timed?st.reps:st.kg),'max');return `<div class="listrow"><span>${esc(r.name)} <span class="muted tiny">(${r.sets.length} series)</span></span><b>${mx===null?'—':fmtN(mx,timed?0:1)+(timed?' s':' kg')}</b></div>`}).join(''):`<div class="meta">Aún sin registros.</div>`}</div></div><p class="footnote">El 1RM es una estimación matemática, no un intento máximo real. En ejercicios a peso corporal o de duración, el récord relevante puede ser el mayor número de repeticiones o segundos.</p>${podiumStatsHtml()}${scopedGymRecordsHtml()}${kmSplitHistoryHtml()}${renderSwimStats()}${renderLeisureStats()}`;
 }
 /* ===== POLAR: MÉTRICAS, RECUPERACIÓN Y GRÁFICAS ===== */
 const POLAR_ZONES=['Z1','Z2','Z3','Z4','Z5','Z6'];
@@ -1786,8 +1890,8 @@ function coachPdfItems(p,scope){const out=[],rs=rangeStats(p.start,p.end),mins=t
   {label:'Sesiones previstas vencidas',value:String(rs.planned)},
   {label:'Cumplimiento hasta hoy',value:rs.completed+'/'+rs.planned},
   {label:'Duraciones disponibles',value:mins.n+'/'+(mins.n+mins.missing)}]});
- out.push({kind:'item',text:'Tiempo por disciplina (solo duraciones documentadas): '+Object.entries(mins.by).map(([k,v])=>typeLabel(k)+' '+timeFmt(v*60,true)).join(' | ') + (mins.missing?' | '+mins.missing+' sesiones sin duración':'')});
- const bySport={};for(const w of db.workouts.filter(w=>w.date>=p.start&&w.date<=p.end&&w.done&&!w.sessionOutcome&&w.type!=='other'&&!isLinkedRun(w))){const value=verifiedLoad(w);if(value===null)continue;const sport=typeLabel(w.type);bySport[sport]=(bySport[sport]||0)+value;}
+ out.push({kind:'item',text:'Tiempo por disciplina (solo duraciones documentadas): '+Object.entries(mins.by).map(([k,v])=>(k==='other-polar'?'Actividad adicional Polar':typeLabel(k))+' '+timeFmt(v*60,true)).join(' | ') + (mins.missing?' | '+mins.missing+' sesiones sin duración':'')});
+ const bySport={};for(const w of db.workouts.filter(w=>w.date>=p.start&&w.date<=p.end&&w.done&&!w.sessionOutcome&&(w.type!=='other'||!!w.polarSourceId)&&!isLinkedRun(w))){const value=verifiedLoad(w);if(value===null)continue;const sport=actualActivityName(w);bySport[sport]=(bySport[sport]||0)+value;}
  out.push({kind:'item',text:'Carga interna sRPE por disciplina: '+(Object.keys(bySport).length?Object.entries(bySport).map(([k,v])=>k+' '+fmtN(v,0)+' UA').join(' | '):'sin datos suficientes')+'. No equivale a la carga de Polar.'});
 
  out.push({kind:'section',text:'Calidad de datos e información pendiente'});
@@ -1818,7 +1922,7 @@ function exportReportPdf(scope){
  const p=reportPeriod(scope);if(!p)return toast('Selecciona un periodo válido.',true);
  const {start,end,label,key}=p;
  const workouts=db.workouts.filter(w=>w.date>=start&&w.date<=end).sort((a,b)=>a.date.localeCompare(b.date));
- const completed=workouts.filter(w=>reportWorkoutState(w).complete&&w.type!=='other'&&!isLinkedRun(w));
+ const completed=workouts.filter(w=>reportWorkoutState(w).complete&&(w.type!=='other'||!!w.polarSourceId)&&!isLinkedRun(w));
  const run=runPrimaryRows(completed.filter(w=>w.type==='run')),swim=completed.filter(w=>w.type==='swim');
  const walks=completed.filter(w=>w.type==='walk'),padel=completed.filter(w=>w.type==='padel');
  const allGym=workouts.filter(w=>w.type==='gym');
@@ -1851,18 +1955,18 @@ function exportReportPdf(scope){
   {kind:'item',text:'Pasos Polar: '+(stepsDays?fmtN(steps,0)+' registrados en '+stepsDays+' días del período (faltantes sin imputar)':'sin registros de pasos en el período')},
   {kind:'normal',text:'Gimnasio: '+gymStates.filter(x=>x.p.complete).length+' sesiones hechas, '+gymStates.filter(x=>x.p.label==='EN CURSO').length+' en curso, '+gymStates.filter(x=>x.p.label==='PENDIENTE').length+' pendientes.'},
   {kind:'normal',text:'Canceladas: '+cancelled.length+'  |  Sustituidas: '+replaced.length+'  |  Cambios no contados como sesiones hechas.'},
-  {kind:'normal',text:'Caminatas: '+fmtN(walkKm,2)+' km  |  Pádel: '+padel.length+' sesiones  |  Carrera: '+run.length+' sesiones  |  Piscina: '+swim.length+' sesiones.'},
+  {kind:'normal',text:'Caminatas: '+fmtN(walkKm,2)+' km  |  Pádel: '+padel.length+' sesiones  |  Carrera: '+run.length+' sesiones  |  Piscina: '+swim.length+' sesiones  |  Actividades extra del reloj: '+workouts.filter(w=>w.unplannedPolar&&w.done).length+'.'},
   {kind:'normal',text:'Sueño promedio (hh:mm): '+(sleepAvg===null?'sin datos':reportSleepAverage(sleepAvg))+'  |  HRV promedio: '+(hrvAvg===null?'sin datos':fmtN(hrvAvg,0)+' ms')+'  |  FC mín. manual: '+(realNightMin===null?'s/d':fmtN(realNightMin,0)+' lpm')+'  |  FC mín. aprox. 5 min: '+(approxNightMin===null?'s/d':'≈ '+fmtN(approxNightMin,0)+' lpm')},
   {kind:'section',text:'Diario de sesiones'}];
  items.splice(items.length-1,0,...professionalComparisonItems(p,scope),...coachPdfItems(p,scope));
  if(!workouts.length)items.push({kind:'warn',text:'No hay sesiones guardadas en las fechas seleccionadas. Comprueba la semana, mes o mesociclo elegido.'});
  for(const w of workouts){
   const st=reportWorkoutState(w),c=w.cardio||{};
-  items.push({kind:'session',date:fmtDate(w.date),sport:typeLabel(w.type),name:cleanWorkoutTitle(w.title)+(isLinkedRun(w)?' [BLOQUE VINCULADO]':''),status:st.label,complete:st.complete});
+  items.push({kind:'session',date:fmtDate(w.date),sport:actualActivityName(w),name:cleanWorkoutTitle(w.title)+(w.unplannedPolar?' [EXTRA · RELOJ]':'')+(isLinkedRun(w)?' [BLOQUE VINCULADO]':''),status:st.label,complete:st.complete});
   if(w.sessionOutcome==='replaced')items.push({kind:'warn',text:'PLAN MODIFICADO | Tocaba: '+(originalWorkoutInfo(w)||'Entreno anterior no conservado')+' | Realizado en su lugar: descanso / recuperación.'});
   if(w.sessionOutcome==='cancelled')items.push({kind:'warn',text:'SESIÓN CANCELADA | Plan original: '+(originalWorkoutInfo(w)||w.title+' ('+typeLabel(w.type)+')')+'. No se contabiliza como completada.'});
   if(w.sessionOutcome)items.push({kind:'item',text:'Fecha de modificación: '+(w.changedAt?new Date(w.changedAt).toLocaleString('es-ES'):'sin fecha histórica registrada')+' | Motivo: '+(w.changeReason||'No indicado')});
-  if(w.done&&!w.sessionOutcome&&w.type!=='other'){
+  if(w.done&&!w.sessionOutcome&&(w.type!=='other'||!!w.polarSourceId)){
    const ev=durationEvidence(w);
    items.push({kind:'item',text:'Carga interna: '+(internalTrainingLoad(w)===null?'sin cálculo (faltan duración o RPE)':fmtN(internalTrainingLoad(w),0)+' UA'+(ev.estimated?' (duración estimada)':''))+' | Duración: '+(ev.seconds?timeFmt(ev.seconds):'—')+(ev.estimated?' (mínima estimada)':'')+' | RPE global '+(num(w.effort)??'—')+'/10'});
    if(ev.underreported)items.push({kind:'warn',text:'DURACIÓN INCOHERENTE: total anotado/Polar '+timeFmt(ev.observed)+'; mínimo de series '+timeFmt(ev.series.seconds)+' ('+timeFmt(ev.series.workSeconds)+' de esfuerzo + '+timeFmt(ev.series.restSeconds)+' de recuperaciones '+(ev.series.estimated?'previstas':'reales')+'). Revisar la lectura Polar. No se cuenta descanso tras la última serie.'});
@@ -1887,6 +1991,7 @@ function exportReportPdf(scope){
    const displayDuration=evRun?.underreported?`Duración mínima ${timeFmt(evRun.seconds)} (Polar ${c.duration} incompatible)`:c.duration?'Duración '+c.duration:'';
    const detail=[dist,displayDuration,num(c.avgHr)!==null?'FC media '+fmtN(c.avgHr,0):''].filter(Boolean).join('  |  ');
    if(detail)items.push({kind:'item',text:detail});
+   if(w.type==='other'&&w.polarSourceId)items.push({kind:'item',text:'Deporte en Polar: '+polarSportName(w.polarSport)+' | FC máxima '+(num(c.maxHr)===null?'sin registrar':fmtN(c.maxHr,0)+' lpm')+' | Calorías '+(num(c.calories)===null?'sin registrar':fmtN(c.calories,0)+' kcal')+' | Carga Polar '+(num(w.polarTrainingLoad)===null?'sin registrar':fmtN(w.polarTrainingLoad,1))+' (distinta de sRPE).'});
    if(w.type==='swim')items.push({kind:'item',text:'Natación | Metros reales: '+(swimMeters(w)>0?fmtN(swimMeters(w),0)+' m':'sin registrar')+' | Duración real: '+(parseTime(c.duration)>0?timeFmt(parseTime(c.duration)):(workoutMinutes(w)>0?clockMinutesText(workoutMinutes(w)):'sin registrar'))+' | origen: '+(w.polarSourceId?'Polar / registro manual':'registro manual')});
    if(w.type==='run'){
      const rs=runSessionSummary(w);items.push({kind:'item',text:'Resumen carrera: '+rs.performed+'/'+rs.planned+' series, '+(rs.km===null?'distancia sin registrar':fmtN(rs.km,3)+' km calculados')+', '+(rs.workSec?timeFmt(rs.workSec):'s/d')+' trabajo, '+(rs.restSec?timeFmt(rs.restSec):'s/d')+' recuperación entre repeticiones, '+(rs.totalSec?timeFmt(rs.totalSec):'s/d')+' duración completa.'});
@@ -1940,6 +2045,8 @@ function exportReportPdf(scope){
  if(ambiguous.length){items.push({kind:'section',text:'Revisión de sesiones de carrera potencialmente duplicadas'});
   for(const [date,a] of ambiguous)items.push({kind:'warn',text:fmtDate(date)+' | '+a.length+' registros de carrera (incluye Polar). '+a.map(w=>w.title+' '+(w.startClock||'hora s/d')+' '+(w.cardio?.duration||'duración s/d')+' '+(num(w.cardio?.distance)??'distancia s/d')+' km').join(' / ')+' | Revisar antes de fusionar. Pueden ser entrenos distintos.'});
  }
+ const medals=buildMedalIndex();const podium=workouts.flatMap(w=>(medals.get(w.id)||[]).map(x=>({...x,date:w.date})));
+ if(podium.length){items.push({kind:'section',text:'Puestos históricos de marcas en este período'});for(const x of podium.slice(0,30))items.push({kind:'item',text:['ORO','PLATA','BRONCE'][x.rank-1]+' | '+fmtDate(x.date)+' · '+x.label+' | '+x.detail});items.push({kind:'normal',text:'Las posiciones se recalculan respecto al historial actual; solo se comparan categorías equivalentes. No cuentan las marcas previstas ni varias series de una sesión como puestos distintos.'});}
  items.push({kind:'section',text:'Actividad y recuperación - Polar Flow'});
  if(!daily.length)items.push({kind:'item',text:'No hay métricas diarias de Polar disponibles para este período.'});
  else daily.slice().sort((a,b)=>a.date.localeCompare(b.date)).forEach(d=>{
@@ -2060,6 +2167,12 @@ function renderLeisure(){
  <div class="borderline"></div><h3>Zonas cardíacas (minutos, opcional)</h3><div class="grid3">${['Z1','Z2','Z3','Z4','Z5','Z6'].map(z=>field(z+' (min)','cardio.zoneMins.'+z,c.zoneMins?.[z],'number','min="0" step="0.1"')).join('')}</div>
  <p class="help">Los pasos diarios vienen del registro diario de Polar y no se suman automáticamente como distancia de esta caminata.</p>`;
 }
+function renderOtherPolar(){const c=draft.cardio||{};
+ return `<div class="inline-note"><b>Actividad adicional registrada por Polar:</b> ${esc(polarSportName(draft.polarSport))}. No es un descanso, ni se añaden ejercicios de fuerza inexistentes. Puedes cambiar el título a «Zumba», por ejemplo, sin perder el tipo original del reloj.</div>
+ <div class="grid3" style="margin-top:13px">${field('Duración del reloj (mm:ss)','cardio.duration',c.duration||'','text','placeholder="45:00"')}${field('FC media (lpm)','cardio.avgHr',c.avgHr,'number','min="0" max="240"')}${field('FC máxima (lpm)','cardio.maxHr',c.maxHr,'number','min="0" max="240"')}${field('Calorías (kcal)','cardio.calories',c.calories,'number','min="0" step="1"')}</div>
+ <div class="borderline"></div><h3>Zonas de frecuencia cardíaca (minutos)</h3><div class="grid3">${['Z1','Z2','Z3','Z4','Z5','Z6'].map(z=>field(z,'cardio.zoneMins.'+z,c.zoneMins?.[z],'number','min="0" step="0.1"')).join('')}</div>
+ <div class="help">El RPE global se introduce manualmente. La carga Polar no equivale a sRPE. La ausencia de FC u otro dato no equivale a cero.</div>`;
+}
 function renderTest(){return `<div class="inline-note">Guarda los resultados de tus pruebas de acceso. En agilidad escribe segundos (por ejemplo <b>14,6</b>); para 2 km, plancha y 50 m usa formato <b>mm:ss</b>.</div><div class="grid2" style="margin-top:14px">${field('2 km (mm:ss)','tests.run2k',draft.tests?.run2k,'text','placeholder="9:33"')}${field('Flexiones (repeticiones)','tests.pushups',draft.tests?.pushups,'number','min="0" step="1"')}${field('Plancha frontal (mm:ss)','tests.plank',draft.tests?.plank,'text','placeholder="1:13"')}${field('Circuito agilidad (segundos)','tests.agility',draft.tests?.agility,'text','placeholder="14,0"')}${field('Natación 50 m (mm:ss)','tests.swim50',draft.tests?.swim50,'text','placeholder="0:58"')}</div>`;}
 function openModal(body,mode='workout',wide=true){modalMode=mode;const c=$('modalContent');c.className='dialog'+(wide?' wide':'');c.innerHTML=body;$('modal').classList.add('open');document.body.style.overflow='hidden';}
 function closeModal(){modalMode=null;draft=null;editingMeso=null;editingPolar=null;editingBody=null;$('modal').classList.remove('open');$('modalContent').innerHTML='';document.body.style.overflow='';}
@@ -2067,8 +2180,8 @@ function openWorkout(workoutId){let w=db.workouts.find(x=>x.id===workoutId);if(!
 function newOnDate(date=today(),type='gym'){draft=newWorkout(date,type,mesoByDate(date)?.id||null);renderWorkoutModal();}
 function renderWorkoutModal(){
  if(!draft)return;const old=$('modalContent')?.querySelector('.dialogbody'),sy=old?.scrollTop||0;
- let content=draft.type==='gym'?renderGym():draft.type==='run'?renderRun():draft.type==='swim'?renderSwim():['walk','padel'].includes(draft.type)?renderLeisure():draft.type==='test'?renderTest():'<p class="help">Registra aquí descanso, movilidad, sensaciones y las observaciones de la jornada.</p>';
- const body=`<div class="dialogheader"><div><div class="meta">Mi diario de entrenamiento</div><div class="dialogtitle">${typeIcon(draft.type)} ${esc(draft.title)}</div></div><button class="small icononly" data-action="close-modal" type="button" aria-label="Cerrar">✕</button></div>
+ let content=draft.type==='gym'?renderGym():draft.type==='run'?renderRun():draft.type==='swim'?renderSwim():['walk','padel'].includes(draft.type)?renderLeisure():draft.type==='test'?renderTest():draft.type==='other'&&draft.polarSourceId?renderOtherPolar():'<p class="help">Registra aquí descanso, movilidad, sensaciones y las observaciones de la jornada.</p>';
+ const body=`<div class="dialogheader"><div><div class="meta">Mi diario de entrenamiento</div><div class="dialogtitle">${activityIcon(draft)} ${esc(draft.title)}</div></div><button class="small icononly" data-action="close-modal" type="button" aria-label="Cerrar">✕</button></div>
  <div class="dialogbody"><div class="row" style="margin:0 0 14px"><span class="taskflag ${sessionState(draft).code}">${sessionState(draft).label}</span>${draft.polarSourceId?'<span class="taskflag done">Datos Polar Flow</span>':''}</div><div class="grid3">${field('Fecha','date',draft.date,'date')}${selectField('Actividad','type',draft.type,[['gym','🏋 Gimnasio'],['run','🏃 Carrera'],['swim','🏊 Piscina'],['walk','🚶 Caminata'],['padel','🎾 Pádel'],['test','🎯 Test físico'],['other','🌿 Descanso / otra']])}${field('Título de la sesión','title',draft.title,'text')}</div>
  <div style="margin:10px 0 17px" class="row space"><span class="chip">${esc(mesoByDate(draft.date)?.title||'Fuera de mesociclo')}</span><span class="meta">Puedes crear varias sesiones en el mismo día</span></div>
  <div class="inline-note" style="margin-top:12px"><b>Estado del plan:</b> ${draft.sessionOutcome==='cancelled'?'Cancelada':draft.sessionOutcome==='replaced'?'Sustituida por descanso':'Según planificación'}.
@@ -2419,7 +2532,7 @@ function polarUIStatus(){
 function renderPolarFlow(){
  let logged=!!sync.user;
  let status=polarRemote.busy?'warn':polarRemote.error?'bad':polarRemote.connected?'ok':'warn';
- return `${drawHead('Polar Flow · Importación directa','Importa carrera, piscina, caminatas, pádel y recuperación desde Polar Flow, sin escribir métricas a mano.',`<button data-tab="polar">♥ Ver gráficas Polar</button>`)}
+ return `${drawHead('Polar Flow · Importación directa','Importa cualquier deporte grabado en el reloj (también baile, Zumba/actividad en grupo, ciclismo y fuerza) y tu recuperación.',`<button data-tab="polar">♥ Ver gráficas Polar</button>`)}
  <div class="two"><div class="card"><h2>1 · Conexión con Polar</h2>
  <p class="help">Necesitas haber configurado el cliente AccessLink y la función dynamic-processor de Supabase. Los secretos se guardan en Supabase; no en GitHub.</p>
  <div class="cloudstatus ${status}">${esc(polarUIStatus())}</div>
@@ -2434,14 +2547,14 @@ function renderPolarFlow(){
  ${polarRemote.warnings?.length?`<p class="help" style="color:#ffd49a">Avisos de Polar: ${esc(polarRemote.warnings.join(' · '))}</p>`:''}
  </div>
  <div class="card"><h2>2 · Qué se importa</h2>
- <div class="listrow"><span>🏃 Entrenamientos</span><span class="chip">Distancia · tiempo · pulso · zonas</span></div>
+ <div class="listrow"><span>🎽 Cualquier deporte</span><span class="chip">Incluye actividad en grupo y sesiones extra</span></div><div class="listrow"><span>🏃 Entrenamientos</span><span class="chip">Distancia · tiempo · pulso · zonas</span></div>
  <div class="listrow"><span>♥ Cardio Load</span><span class="chip">Carga · esfuerzo · tolerancia</span></div>
  <div class="listrow"><span>☾ Sueño y recuperación</span><span class="chip">Sueño · HRV · FC ≈ mínima 5 min, si hay muestras</span></div>
  <div class="listrow"><span>🏊 Natación</span><span class="chip">Metros y pulso, si los registra Polar</span></div>
  <div class="listrow"><span>👟 Pasos y actividad diaria</span><span class="chip">Pasos · calorías · minutos activos</span></div>
  <div class="listrow"><span>☾ Fases del sueño</span><span class="chip">REM · profundo · ligero · interrupciones</span></div>
  <button data-tab="actividad" class="soft" style="margin-top:12px">👟 Ver actividad y sueño</button>
- <p class="help" style="margin-top:15px">Las sesiones se añaden al historial y, si existe una única sesión planificada pendiente del mismo día y tipo, se completan sus métricas sin borrar tu planificación. El detalle de ejercicios del profesor y las repeticiones/pesos de fuerza seguirán siendo manuales cuando Polar no los ofrezca.</p>
+ <p class="help" style="margin-top:15px">Todas las sesiones deportivas se añaden al historial y al calendario. Las no planificadas se identifican como «Extra · reloj». Si existe una única sesión planificada inequívoca del mismo tipo, se completan sus métricas sin borrar la planificación. El detalle de ejercicios del profesor y las repeticiones/pesos de fuerza seguirán siendo manuales cuando Polar no los ofrezca.</p>
  <p class="help">La FC media nocturna no equivale a la mínima. Si Polar facilita muestras durante el sueño, mostramos «≈» con el valor más bajo entre sus medias de 5 minutos. La mínima instantánea exacta solo se puede anotar manualmente si la conoces.</p>
  </div></div>
  <div class="card" style="margin-top:15px"><h2>3 · Sincronización entre dispositivos</h2>
@@ -2545,7 +2658,8 @@ function applyPolarLaps(w,laps){
  return changed+fixed;
 }
 function polarSameActivity(w,p){
- if(!w?.polarSourceId||w.date!==p.date||w.type!==p.kind||!w.startClock||!p.startClock)return false;
+ if(!w?.polarSourceId||w.date!==p.date||w.type!==polarImportType(p)||!w.startClock||!p.startClock)return false;
+ if(w.type==='other'&&String(w.polarSport||'').toUpperCase()!==String(p.sport||'').toUpperCase())return false;
  const minutes=x=>{const m=String(x).match(/^(\d{1,2}):(\d{2})/);return m?Number(m[1])*60+Number(m[2]):null;};
  const a=minutes(w.startClock),b=minutes(p.startClock);
  if(a===null||b===null||Math.abs(a-b)>2)return false;
@@ -2618,12 +2732,13 @@ function polarMerge(data){
    // Completar también duración, zonas y metros que Polar haya entregado después,
    // sin reemplazar mediciones que el usuario hubiera guardado manualmente.
    if(polarFillMissing(existing,p))changed=true;
+   if(!existing.polarSport&&p.sport){existing.polarSport=p.sport;changed=true;}
+   if(num(existing.polarTrainingLoad)===null&&num(p.trainingLoad)!==null){existing.polarTrainingLoad=p.trainingLoad;changed=true;}
    summary.existingWorkouts++;continue;
   }
-  // Gimnasio se registra manualmente; no importar sesiones genéricas del reloj.
-  if(!['run','swim','walk','padel'].includes(p.kind))continue;
-  const t=p.kind;
-  let candidates=db.workouts.filter(w=>w.date===p.date&&w.type===t&&!w.polarSourceId&&!w.sessionOutcome&&(!w.done||(!nz(w.cardio?.distance)&&!parseTime(w.cardio?.duration))));
+  // Importar todos los deportes del reloj; la fuerza del reloj es actividad extra sin kg/reps inventados.
+  const t=polarImportType(p);
+  let candidates=t==='other'?[]:db.workouts.filter(w=>w.date===p.date&&w.type===t&&!w.polarSourceId&&!w.sessionOutcome&&(!w.done||(!nz(w.cardio?.distance)&&!parseTime(w.cardio?.duration))));
   let match=candidates.length===1?candidates[0]:null;
   // Si hay varias actividades del mismo deporte, solo se elige una cuando
   // existe una única planificación que coincide de forma inequívoca.
@@ -2632,16 +2747,17 @@ function polarMerge(data){
    if(planned.length===1)match=planned[0];
   }
   if(!match){
-   const similar=db.workouts.filter(w=>w.date===p.date&&w.type===t&&w.done&&!w.polarSourceId&&!w.sessionOutcome&&
+   const similar=db.workouts.filter(w=>t!=='other'&&w.date===p.date&&w.type===t&&w.done&&!w.polarSourceId&&!w.sessionOutcome&&
     num(w.cardio?.distance)!==null&&p.distanceMeters>0&&
     Math.abs(nz(w.cardio.distance)-(t==='swim'?p.distanceMeters:p.distanceMeters/1000)) <= (t==='swim'?50:0.05)&&
     parseTime(w.cardio?.duration)>0&&p.durationSec>0&&Math.abs(parseTime(w.cardio.duration)-p.durationSec)<90);
    if(similar.length===1)match=similar[0];
   }
   let w=match||newWorkout(p.date,t,mesoByDate(p.date)?.id||null);
-  if(!match){w.title='Polar · '+({'gym':'Gimnasio','run':'Carrera','swim':'Natación','walk':'Caminata','padel':'Pádel','other':'Entrenamiento'}[t]);w.exercises=[];db.workouts.push(w);summary.newWorkouts++;}
+  if(!match){w.title='Polar · '+(t==='other'?polarSportName(p.sport):({run:'Carrera',swim:'Natación',walk:'Caminata',padel:'Pádel'}[t]||'Deporte'));w.exercises=[];w.unplannedPolar=true;db.workouts.push(w);summary.newWorkouts++;}
   else summary.filledPlanned++;
-  w.polarSourceId=p.sourceId;w.polarSport=p.sport;
+  w.polarSourceId=p.sourceId;w.polarSport=p.sport;w.polarOriginalKind=p.kind;
+  if(num(p.trainingLoad)!==null)w.polarTrainingLoad=p.trainingLoad;
   if(!w.startClock&&p.startClock)w.startClock=p.startClock;
   if(t==='run'&&Array.isArray(p.laps)&&p.laps.length){w.polarLaps=clone(p.laps);applyPolarLaps(w,p.laps);}
   w.done=true;w.doneSource='polar';w.completedAt=w.completedAt||new Date().toISOString();
