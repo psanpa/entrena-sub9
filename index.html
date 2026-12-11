@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1423">
-<title>ENTRENA SUB9 v3.23 · Actividades Polar y podio de marcas</title>
+<title>ENTRENA SUB9 v3.24 · Polar sin duplicados de gimnasio</title>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>/* v3.9: intervalos por tiempo, recuperación avanzada, técnicas de piscina y catálogo de fuerza */
@@ -398,6 +398,75 @@ const typeIcon=t=>({gym:'🏋',run:'🏃',swim:'🏊',walk:'🚶',padel:'🎾',t
 
 // v3.23: ninguna sesión deportiva importada se interpreta como descanso.
 function polarImportType(p){return ['run','swim','walk','padel'].includes(p?.kind)?p.kind:'other';}
+// v3.24: detectar ejercicios de fuerza de Polar para enlazarlos a la sesión manual.
+// Otros deportes (incluida Actividad en grupo/Zumba) no se emparejan con gimnasio.
+function polarIsGym(p){
+ const s=String(p?.sport||p?.polarSport||'').toUpperCase();
+ return p?.kind==='gym'||/STRENGTH|WEIGHT[_ ]?TRAINING|WEIGHTLIFT|GYM|RESISTANCE[_ ]?TRAINING|CIRCUIT[_ ]?TRAINING|FUNCTIONAL[_ ]?TRAINING|BODY[_ ]?PUMP|KETTLEBELL/.test(s);
+}
+function polarClockMinutes(s){const m=String(s||'').match(/^(\d{1,2}):(\d{2})/);return m?Number(m[1])*60+Number(m[2]):null;}
+function polarGymManualMatch(p){
+ if(!polarIsGym(p))return {status:'not-gym',target:null};
+ const available=db.workouts.filter(w=>w.type==='gym'&&w.date===p.date&&!w.sessionOutcome&&!w.polarSourceId);
+ if(!available.length)return {status:'new',target:null};
+ // Dos sesiones en horas claramente distintas son dos actividades reales.
+ const start=polarClockMinutes(p.startClock);
+ const compatible=available.filter(w=>{
+  const old=polarClockMinutes(w.startClock);
+  return start===null||old===null||Math.abs(old-start)<=45;
+ });
+ if(!compatible.length)return {status:'new',target:null};
+ if(compatible.length===1)return {status:'matched',target:compatible[0]};
+ // Si hay varios gimnasios el mismo día, unir solamente por hora inequívoca.
+ if(start!==null){
+  const close=compatible.filter(w=>{const t=polarClockMinutes(w.startClock);return t!==null&&Math.abs(start-t)<=15;});
+  if(close.length===1)return {status:'matched',target:close[0]};
+ }
+ return {status:'ambiguous',target:null};
+}
+function polarLinkGymToManual(target,p){
+ // Mantener ID original, ejercicios, kilos, repeticiones, RIR, nombre y objetivos.
+ const oldIds=[...(target.polarSourceAliases||[])];
+ if(target.polarSourceId&&target.polarSourceId!==p.sourceId)oldIds.push(target.polarSourceId);
+ if(p.sourceId){target.polarSourceId=p.sourceId;target.polarSourceAliases=[...new Set(oldIds.filter(x=>x&&x!==p.sourceId))];}
+ target.polarSport=p.sport||target.polarSport||'STRENGTH_TRAINING';
+ target.polarOriginalKind=p.kind||target.polarOriginalKind||'gym';
+ target.polarLinkedGym=true;
+ if(num(target.polarTrainingLoad)===null&&num(p.trainingLoad)!==null)target.polarTrainingLoad=p.trainingLoad;
+ polarFillMissing(target,p); // Solo rellena métricas que faltan.
+ // La sesión manual no se declara finalizada si los ejercicios siguen pendientes.
+ // Tampoco se transforma en un extra del reloj.
+ delete target.unplannedPolar;
+}
+function polarRepairExistingGymDuplicates(){
+ let merged=0,ambiguous=0;
+ const old=db.workouts.filter(w=>w.polarSourceId&&polarIsGym({kind:w.polarOriginalKind,sport:w.polarSport})&&
+   (w.type==='other'||w.type==='gym'&&w.unplannedPolar));
+ for(const source of old){
+  const result=polarGymManualMatch({kind:'gym',sport:source.polarSport,date:source.date,startClock:source.startClock});
+  if(result.status==='ambiguous'){ambiguous++;continue;}
+  if(result.status!=='matched')continue;
+  const target=result.target;
+  const payload={sourceId:source.polarSourceId,kind:source.polarOriginalKind||'gym',sport:source.polarSport,
+   date:source.date,startClock:source.startClock,durationSec:parseTime(source.cardio?.duration),
+   distanceMeters:null,avgHr:source.cardio?.avgHr,maxHr:source.cardio?.maxHr,
+   calories:source.cardio?.calories,trainingLoad:source.polarTrainingLoad,zoneMins:source.cardio?.zoneMins};
+  polarLinkGymToManual(target,payload);
+  target.polarSourceAliases=[...new Set([...(target.polarSourceAliases||[]),...(source.polarSourceAliases||[])].filter(x=>x&&x!==target.polarSourceId))];
+  for(const field of ['effort','muscleDiscomfort','painArea','painMoment'])if(target[field]==null&&source[field]!=null)target[field]=source[field];
+  if(source.note&&source.note.trim()&&!source.note.startsWith('Datos de Polar Flow')&&!(target.note||'').includes(source.note))target.note=[target.note,source.note].filter(Boolean).join('\n');
+  db.workouts=db.workouts.filter(w=>w.id!==source.id);
+  merged++;
+ }
+ return {merged,ambiguous};
+}
+function reviewDuplicateGymPolar(){
+ if(!confirm('Se unificarán únicamente los registros del reloj que coincidan de forma inequívoca con tu gimnasio manual del mismo día. Se conservarán pesos, repeticiones, RIR y notas. Exporta antes una copia JSON en Datos. ¿Continuar?'))return;
+ const result=polarRepairExistingGymDuplicates();
+ if(result.merged){persist();render();}
+ toast(result.merged?`Unificados ${result.merged} gimnasios con Polar sin perder las marcas manuales.`:
+  result.ambiguous?'Hay varios gimnasios el mismo día: no se fusionan automáticamente. Revisa horarios y registros.':'No se han encontrado gimnasios duplicados que se puedan unir con seguridad.',!!result.ambiguous);
+}
 function polarSportName(sport){
  const s=String(sport||'OTHER').toUpperCase();
  const known={GROUP_EXERCISE:'Actividad en grupo',GROUP_FITNESS:'Actividad en grupo',GROUP_EXERCISE_CLASS:'Actividad en grupo',DANCE:'Baile',DANCING:'Baile',ZUMBA:'Zumba',AEROBICS:'Aeróbic',FITNESS_DANCING:'Baile fitness',YOGA:'Yoga',PILATES:'Pilates',SPINNING:'Ciclismo indoor',INDOOR_CYCLING:'Ciclismo indoor',CYCLING:'Ciclismo',MOUNTAIN_BIKING:'BTT',ELLIPTICAL:'Elíptica',ROWING:'Remo',STRENGTH_TRAINING:'Fuerza (reloj)',WEIGHT_TRAINING:'Fuerza (reloj)',CIRCUIT_TRAINING:'Circuito (reloj)',OTHER:'Otra actividad deportiva'};
@@ -2554,7 +2623,8 @@ function renderPolarFlow(){
  <div class="listrow"><span>👟 Pasos y actividad diaria</span><span class="chip">Pasos · calorías · minutos activos</span></div>
  <div class="listrow"><span>☾ Fases del sueño</span><span class="chip">REM · profundo · ligero · interrupciones</span></div>
  <button data-tab="actividad" class="soft" style="margin-top:12px">👟 Ver actividad y sueño</button>
- <p class="help" style="margin-top:15px">Todas las sesiones deportivas se añaden al historial y al calendario. Las no planificadas se identifican como «Extra · reloj». Si existe una única sesión planificada inequívoca del mismo tipo, se completan sus métricas sin borrar la planificación. El detalle de ejercicios del profesor y las repeticiones/pesos de fuerza seguirán siendo manuales cuando Polar no los ofrezca.</p>
+ <button data-action="review-gym-polar-duplicates" class="soft" style="margin-top:12px">🏋 Unificar gimnasios duplicados</button>
+ <p class="help" style="margin-top:15px">El gimnasio del reloj se vincula al registro manual del mismo día cuando coincide de forma inequívoca: no crea otra sesión ni sobrescribe tus kilos, repeticiones o RIR. Si son actividades realmente distintas (por ejemplo, Zumba), se añaden como «Extra · reloj». Si hay dos gimnasios posibles, no se fusionan ni se crea un duplicado automático; revisa sus horarios. Puedes usar «Unificar gimnasios duplicados» para las tarjetas antiguas.</p>
  <p class="help">La FC media nocturna no equivale a la mínima. Si Polar facilita muestras durante el sueño, mostramos «≈» con el valor más bajo entre sus medias de 5 minutos. La mínima instantánea exacta solo se puede anotar manualmente si la conoces.</p>
  </div></div>
  <div class="card" style="margin-top:15px"><h2>3 · Sincronización entre dispositivos</h2>
@@ -2658,7 +2728,9 @@ function applyPolarLaps(w,laps){
  return changed+fixed;
 }
 function polarSameActivity(w,p){
- if(!w?.polarSourceId||w.date!==p.date||w.type!==polarImportType(p)||!w.startClock||!p.startClock)return false;
+ if(!w?.polarSourceId||w.date!==p.date||!w.startClock||!p.startClock)return false;
+ const sameType=w.type===polarImportType(p)||(w.type==='gym'&&polarIsGym(p)&&polarIsGym({kind:w.polarOriginalKind,sport:w.polarSport}));
+ if(!sameType)return false;
  if(w.type==='other'&&String(w.polarSport||'').toUpperCase()!==String(p.sport||'').toUpperCase())return false;
  const minutes=x=>{const m=String(x).match(/^(\d{1,2}):(\d{2})/);return m?Number(m[1])*60+Number(m[2]):null;};
  const a=minutes(w.startClock),b=minutes(p.startClock);
@@ -2689,7 +2761,7 @@ function polarFillMissing(w,p){
  return changed;
 }
 function polarMerge(data){
- const summary={newDaily:0,updatedDaily:0,newWorkouts:0,filledPlanned:0,existingWorkouts:0,ignoredWorkouts:0};
+ const summary={newDaily:0,updatedDaily:0,newWorkouts:0,filledPlanned:0,existingWorkouts:0,ignoredWorkouts:0,linkedGym:0,reconciledGym:0,ambiguousGym:0};
  let changed=false;
  for(const p of data.daily||[]){
   if(!/^\d{4}-\d\d-\d\d$/.test(p.date))continue;
@@ -2736,7 +2808,20 @@ function polarMerge(data){
    if(num(existing.polarTrainingLoad)===null&&num(p.trainingLoad)!==null){existing.polarTrainingLoad=p.trainingLoad;changed=true;}
    summary.existingWorkouts++;continue;
   }
-  // Importar todos los deportes del reloj; la fuerza del reloj es actividad extra sin kg/reps inventados.
+  // Fuerza Polar: enlazar al gimnasio manual correspondiente, NO crear tarjeta duplicada.
+  // En cambio, Zumba y otros deportes diferentes siguen entrando como actividades extra.
+  if(polarIsGym(p)){
+   const gym=polarGymManualMatch(p);
+   if(gym.status==='matched'){
+    polarLinkGymToManual(gym.target,p);
+    summary.linkedGym++;summary.filledPlanned++;changed=true;
+    continue;
+   }
+   if(gym.status==='ambiguous'){
+    summary.ambiguousGym++; // No crear un extra que pudiera duplicar un gimnasio.
+    continue;
+   }
+  }
   const t=polarImportType(p);
   let candidates=t==='other'?[]:db.workouts.filter(w=>w.date===p.date&&w.type===t&&!w.polarSourceId&&!w.sessionOutcome&&(!w.done||(!nz(w.cardio?.distance)&&!parseTime(w.cardio?.duration))));
   let match=candidates.length===1?candidates[0]:null;
@@ -2774,6 +2859,9 @@ function polarMerge(data){
   if(!w.note?.includes('Datos de Polar Flow'))w.note=(w.note? w.note+'\n':'')+'Datos de Polar Flow (sin modificar tus series de fuerza ni ejercicios de piscina).';
   changed=true;
  }
+ const repaired=polarRepairExistingGymDuplicates();
+ if(repaired.merged){summary.reconciledGym+=repaired.merged;changed=true;}
+ summary.ambiguousGym+=repaired.ambiguous;
  if(changed)persist();
  return summary;
 }
@@ -2793,7 +2881,7 @@ async function polarFetch(silent=false){
     `Se recibieron ${smin.sleepNights} noches de sueño, pero sin muestras cardíacas. Comprueba el registro continuo en tu reloj y Polar Flow.`):
    samplesCount>0?`Importadas ${samplesCount} noches con FC ≈ mínima. La función de Supabase no facilita diagnóstico de muestras.`:
    'La función dynamic-processor no informa sobre muestras nocturnas. Actualiza su index.ts con el archivo incluido y vuelve a importar.';
-  polarRemote.summary=`Polar consultado: ${counts.newDaily} días nuevos de actividad/recuperación, ${counts.updatedDaily} días ampliados, ${counts.newWorkouts} entrenos añadidos y ${counts.filledPlanned} sesiones planificadas completadas. ${counts.existingWorkouts} entrenos ya existentes y ${counts.ignoredWorkouts} descartados ignorados.`;
+  polarRemote.summary=`Polar consultado: ${counts.newDaily} días nuevos de actividad/recuperación, ${counts.updatedDaily} días ampliados, ${counts.newWorkouts} actividades nuevas y ${counts.filledPlanned} sesiones planificadas vinculadas. Gimnasio: ${counts.linkedGym} vinculadas y ${counts.reconciledGym} duplicados anteriores unificados. ${counts.existingWorkouts} ya existentes y ${counts.ignoredWorkouts} descartadas. ${counts.ambiguousGym?counts.ambiguousGym+' gimnasios con coincidencia ambigua: no se importaron como extras para evitar duplicados.':''}`;
   localStorage.setItem(POLAR_LAST_KEY+':'+sync.user.id,String(Date.now()));
   if(!sync.busy)await syncNow();
   if(!silent)toast('Polar importado. Comprueba el estado de sincronización en ☁ Nube.');
@@ -2880,6 +2968,7 @@ document.addEventListener('click',e=>{
  case 'edit-workout':openWorkout(el.dataset.id);break;
  case 'quick-complete':quickCompleteWorkout(el.dataset.id);break;
  case 'review-polar-duplicates':reviewPolarDuplicates();break;
+  case 'review-gym-polar-duplicates':reviewDuplicateGymPolar();break;
  case 'review-run-duplicates':reviewSameDayRuns();break;
  case 'close-modal':closeModal();break;
  case 'mark-cancelled':changeWorkoutOutcome('cancelled');break;
